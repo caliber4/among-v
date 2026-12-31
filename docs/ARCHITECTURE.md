@@ -8,7 +8,7 @@ main.ts -> GameController
   |-- GameFSM               (LOBBY -> ROLE_REVEAL -> PLAYING -> MEETING_BANNER -> MEETING -> VOTING -> VOTE_REVEAL -> EJECTION -> RESULTS -> RESET)
   |-- FixedLoop             (1/60s physics step, rawDt clamped <= 0.05s, error boundary)
   |-- EffectsPool           (pre-allocated particles, steam, dust, ghost trails, shockwaves, footprints, callouts)
-  |-- SoundEngine           (layered procedural Web Audio + room ambience + tension heartbeat)
+  |-- SoundEngine           (hybrid CC0 Kenney MP3 samples in public/sfx/ + Web Audio ambience/heartbeat)
   |-- GameEngine            (authoritative simulation, Ghost Mode, Classic Rules parity, Medic/Engineer/Noisemaker/Shapeshifter)
   |-- BotAIController       (BFS nav, sighting timestamps, buddy trust, visual verification, consensus voting)
   |-- GameRenderer          (2.5D bulkheads, contoured suits, live room props, cams, doors, dust motes, 72-ray fog, ejection cinema)
