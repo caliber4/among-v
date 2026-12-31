@@ -104,15 +104,21 @@ export class Free4TalkBridge {
   }
 
   get participants(): readonly F4TParticipant[] {
-    return this.list;
+    return this.getEffectiveParticipants();
   }
 
   get hostId(): string | null {
-    return resolveFree4TalkHost(this.list);
+    return resolveFree4TalkHost(this.getEffectiveParticipants());
   }
 
   get isHost(): boolean {
     return Boolean(this.meData && this.hostId && this.meData.id === this.hostId);
+  }
+
+  private getEffectiveParticipants(): F4TParticipant[] {
+    if (!this.meData) return [...this.list];
+    if (this.list.some((p) => p.id === this.meData!.id)) return [...this.list];
+    return [this.meData, ...this.list];
   }
 
   get displayMode(): F4TDisplayMode {
@@ -182,6 +188,10 @@ export class Free4TalkBridge {
       case 'ME': {
         if (data && typeof data === 'object' && 'id' in data && 'role' in data) {
           this.meData = data as F4TParticipant;
+          const hid = this.hostId;
+          if (this.initialized && hid) {
+            this.cb.onParticipantsChange(this.getEffectiveParticipants(), hid);
+          }
         }
         break;
       }
@@ -190,7 +200,7 @@ export class Free4TalkBridge {
           this.list = data as F4TParticipant[];
           const hid = this.hostId;
           if (this.initialized && hid) {
-            this.cb.onParticipantsChange(this.list, hid);
+            this.cb.onParticipantsChange(this.getEffectiveParticipants(), hid);
           }
         }
         break;
@@ -205,7 +215,7 @@ export class Free4TalkBridge {
       case 'READY': {
         if (!this.initialized && this.meData) {
           this.initialized = true;
-          this.cb.onReady(this.meData, this.list, this.displayModeData);
+          this.cb.onReady(this.meData, this.getEffectiveParticipants(), this.displayModeData);
         }
         break;
       }

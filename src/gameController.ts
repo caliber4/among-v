@@ -6,7 +6,7 @@ import { EffectsPool } from './core/pools';
 import { loadPrefs, loadStats, savePrefs, saveStats } from './core/storage';
 import { BotAIController } from './game/ai';
 import { GameEngine } from './game/engine';
-import { EMERGENCY_POS, getRoomAt } from './game/mapData';
+import { EMERGENCY_POS, SPAWN_POINTS, getRoomAt } from './game/mapData';
 import { GameRenderer } from './game/renderer';
 import { MultiplayerClient } from './net/client';
 import { F4TParticipant, Free4TalkBridge } from './net/free4talk';
@@ -1243,7 +1243,11 @@ export class GameController {
 
   private syncF4TRoster(participants: readonly F4TParticipant[]): void {
     const meId = this.f4t.me?.id;
-    const realIds = new Set(participants.map((p) => p.id));
+    const effectiveList =
+      this.f4t.me && !participants.some((p) => p.id === this.f4t.me!.id)
+        ? [this.f4t.me, ...participants]
+        : [...participants];
+    const realIds = new Set(effectiveList.map((p) => p.id));
     const existingByF4t = new Map<string, Player>();
     for (const p of this.engine.players) {
       if (p.f4tId) existingByF4t.set(p.f4tId, p);
@@ -1252,9 +1256,10 @@ export class GameController {
     const nextPlayers: Player[] = [];
     const usedSuits = new Set<number>();
 
-    participants.forEach((pt, idx) => {
+    effectiveList.forEach((pt, idx) => {
       const prev = existingByF4t.get(pt.id);
       const isLocal = pt.id === meId;
+      const sp = SPAWN_POINTS[idx % SPAWN_POINTS.length];
       let suit = prev ? prev.suitIndex : isLocal ? this.prefs.suitIndex : idx % SUIT_PALETTES.length;
       if (usedSuits.has(suit)) {
         for (let s = 0; s < SUIT_PALETTES.length; s++) {
@@ -1267,13 +1272,13 @@ export class GameController {
         ...(prev ?? {
           role: 'CREW',
           subRole: 'STANDARD',
-          x: 1120 + (idx % 3) * 80,
-          y: 620 + Math.floor(idx / 3) * 70,
+          x: sp.x,
+          y: sp.y,
           vx: 0,
           vy: 0,
           lastDirX: 1,
           lastDirY: 0,
-          facingX: 1,
+          facingX: sp.x <= EMERGENCY_POS.x ? 1 : -1,
           facingY: 0,
           walkPhase: 0,
           breathPhase: 0,
@@ -1328,6 +1333,7 @@ export class GameController {
         if (!usedSuits.has(s)) { suit = s; break; }
       }
       usedSuits.add(suit);
+      const sp = SPAWN_POINTS[nextPlayers.length % SPAWN_POINTS.length];
       nextPlayers.push({
         id: `bot-${bi + 1}`,
         name: botNames[bi % botNames.length],
@@ -1341,13 +1347,13 @@ export class GameController {
         isBot: true,
         isLocal: false,
         connected: true,
-        x: 1080 + (bi % 3) * 90,
-        y: 740 + Math.floor(bi / 3) * 65,
+        x: sp.x,
+        y: sp.y,
         vx: 0,
         vy: 0,
         lastDirX: 1,
         lastDirY: 0,
-        facingX: 1,
+        facingX: sp.x <= EMERGENCY_POS.x ? 1 : -1,
         facingY: 0,
         walkPhase: 0,
         breathPhase: 0,
