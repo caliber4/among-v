@@ -1,0 +1,514 @@
+import { Player, QuickIconId, Vec2 } from '../types';
+import { GameEngine } from './engine';
+import { hasLineOfSight } from './lighting';
+import { ROOMS, TASK_STATIONS, VENTS, getRoomAt, getStationById, isPointBlockedByDoor } from './mapData';
+import { findPath } from './pathfinding';
+
+interface Sighting {
+  roomName: string;
+  time: number;
+}
+
+interface BotMemory {
+  path: Vec2[];
+  actionTimer: number;
+  taskStationId: string | null;
+  fixNode: 'A' | 'B' | null;
+  repathTimer: number;
+  suspicion: Map<string, number>;
+  trust: Map<string, number>;
+  seenNearBody: Map<string, number>;
+  sawVenting: Set<string>;
+  verifiedVisual: Set<string>;
+  lastSawPlayer: Map<string, Sighting>;
+  myLastRoom: string;
+  voteScheduledAt: number;
+  chatScheduledAt: number;
+  hasChatted: boolean;
+  stuckTimer: number;
+  lastX: number;
+  lastY: number;
+}
+
+/**
+ * Smart deduction AI for Crewmates and Impostors.
+ * Tracks exact room sighting timestamps, buddy trust pairs, visual-task clearances,
+ * vent sightings, sabotage repairs (including dual-switch CORE), and meeting consensus.
+ */
+export class BotAIController {
+  private memories = new Map<string, BotMemory>();
+
+  reset(): void {
+    this.memories.clear();
+  }
+
+  private getMem(id: string): BotMemory {
+    let m = this.memories.get(id);
+    if (!m) {
+      m = {
+        path: [],
+        actionTimer: 0.4 + Math.random() * 1.2,
+        taskStationId: null,
+        fixNode: null,
+        repathTimer: 0,
+        suspicion: new Map(),
+        trust: new Map(),
+        seenNearBody: new Map(),
+        sawVenting: new Set(),
+        verifiedVisual: new Set(),
+        lastSawPlayer: new Map(),
+        myLastRoom: 'ATRIUM',
+        voteScheduledAt: 0,
+        chatScheduledAt: 0,
+        hasChatted: false,
+        stuckTimer: 0,
+        lastX: 0,
+        lastY: 0,
+      };
+      this.memories.set(id, m);
+    }
+    return m;
+  }
+
+  recordVentSighting(venter: Player, engine: GameEngine): void {
+    if (venter.subRole === 'ENGINEER' && Math.random() < 0.25) return;
+    for (const p of engine.players) {
+      if (!p.isBot || !p.alive || p.id === venter.id || p.role === 'IMPOSTOR') continue;
+      const dist = Math.hypot(p.x - venter.x, p.y - venter.y);
+      if (dist < 350 && hasLineOfSight(p.x, p.y, venter.x, venter.y)) {
+        const mem = this.getMem(p.id);
+        mem.sawVenting.add(venter.id);
+        mem.suspicion.set(venter.id, (mem.suspicion.get(venter.id) ?? 0) + 5.5);
+      }
+    }
+  }
+
+  recordVisualTask(performer: Player, engine: GameEngine): void {
+    for (const p of engine.players) {
+      if (!p.isBot || !p.alive || p.id === performer.id || p.role === 'IMPOSTOR') continue;
+      if (Math.hypot(p.x - performer.x, p.y - performer.y) < 340 && hasLineOfSight(p.x, p.y, performer.x, performer.y)) {
+        const mem = this.getMem(p.id);
+        mem.verifiedVisual.add(performer.id);
+        mem.trust.set(performer.id, (mem.trust.get(performer.id) ?? 0) + 4);
+      }
+    }
+  }
+
+  prepareMeeting(engine: GameEngine): void {
+    const now = performance.now();
+    const discMs = engine.settings.discussionTime * 1000;
+    const voteWindow = Math.max(7000, Math.min(20000, engine.settings.votingTime * 500));
+    for (const p of engine.players) {
+      if (!p.isBot || !p.alive) continue;
+      const mem = this.getMem(p.id);
+      mem.path = [];
+      mem.actionTimer = 0;
+      mem.hasChatted = false;
+      mem.chatScheduledAt = now + 1100 + Math.random() * Math.max(2400, discMs * 0.72 + 2400);
+      mem.voteScheduledAt = now + discMs + 1200 + Math.random() * voteWindow;
+    }
+  }
+
+  updatePlaying(
+    engine: GameEngine,
+    dt: number,
+    onBodyReport: (reporter: Player, bodyId: string) => void
+  ): void {
+    for (const bot of engine.players) {
+      if (!bot.isBot) continue;
+      // Ghost bots continue completing tasks calmly!
+      if (!bot.alive) {
+        if (bot.role === 'CREW') this.updateGhostCrew(bot, dt, engine);
+        continue;
+      }
+
+      const mem = this.getMem(bot.id);
+      const room = getRoomAt(bot.x, bot.y);
+      if (room) mem.myLastRoom = room.name;
+
+      if (bot.role === 'CREW') {
+        this.observeWorld(bot, mem, engine);
+        const body = engine.bodies.find(
+          (b) => Math.hypot(b.x - bot.x, b.y - bot.y) < 260 && hasLineOfSight(bot.x, bot.y, b.x, b.y)
+        );
+        if (body) {
+          onBodyReport(bot, body.id);
+          return;
+        }
+      }
+
+      if (bot.inVentId) {
+        mem.actionTimer -= dt;
+        if (mem.actionTimer <= 0) {
+          engine.toggleVent(bot, bot.inVentId);
+          mem.actionTimer = 0.5;
+        }
+        continue;
+      }
+
+      if (mem.actionTimer > 0) {
+        mem.actionTimer -= dt;
+        bot.vx = 0;
+        bot.vy = 0;
+        if (mem.actionTimer <= 0 && mem.taskStationId) {
+          if (mem.taskStationId === 'FIX_SABOTAGE') {
+            engine.fixSabotageNode(mem.fixNode ?? 'A');
+            mem.fixNode = null;
+          } else if (bot.role === 'CREW') {
+            engine.completeTask(bot, mem.taskStationId);
+          }
+          mem.taskStationId = null;
+        }
+        continue;
+      }
+
+      if (bot.role === 'IMPOSTOR') {
+        const acted = this.runImpostorTactics(bot, mem, engine);
+        if (acted) continue;
+      }
+
+      mem.repathTimer -= dt;
+      if (mem.path.length === 0 || mem.repathTimer <= 0) {
+        this.chooseDestination(bot, mem, engine);
+        mem.repathTimer = 6.2 + Math.random() * 3.8;
+      }
+
+      const next = mem.path[0];
+      if (!next) continue;
+      const dx = next.x - bot.x;
+      const dy = next.y - bot.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist < 22) {
+        mem.path.shift();
+        if (mem.path.length === 0) {
+          if (mem.taskStationId === 'FIX_SABOTAGE' && engine.sabotage) {
+            mem.actionTimer = 1.4;
+          } else if (mem.taskStationId) {
+            mem.actionTimer = bot.role === 'CREW' ? 2.2 + Math.random() * 2.0 : 1.9 + Math.random() * 1.7;
+          } else {
+            mem.actionTimer = 0.55 + Math.random() * 1.25;
+          }
+        }
+      } else {
+        const aheadX = bot.x + (dx / dist) * 28;
+        const aheadY = bot.y + (dy / dist) * 28;
+        if (isPointBlockedByDoor(aheadX, aheadY, 18, engine.doors)) {
+          // Wait politely at sealed corridor door instead of burning anti-stuck repath
+          bot.vx = 0;
+          bot.vy = 0;
+          mem.stuckTimer = 0;
+        } else {
+          engine.movePlayer(bot, dx / dist, dy / dist, dt);
+        }
+      }
+
+      if (Math.hypot(bot.x - mem.lastX, bot.y - mem.lastY) < 0.35) {
+        mem.stuckTimer += dt;
+        if (mem.stuckTimer > 1.2) {
+          mem.path = [];
+          mem.repathTimer = 0;
+          mem.stuckTimer = 0;
+        }
+      } else {
+        mem.stuckTimer = 0;
+      }
+      mem.lastX = bot.x;
+      mem.lastY = bot.y;
+    }
+  }
+
+  private updateGhostCrew(bot: Player, dt: number, engine: GameEngine): void {
+    const mem = this.getMem(bot.id);
+    if (mem.actionTimer > 0) {
+      mem.actionTimer -= dt;
+      if (mem.actionTimer <= 0 && mem.taskStationId) {
+        engine.completeTask(bot, mem.taskStationId);
+        mem.taskStationId = null;
+      }
+      return;
+    }
+    const pending = bot.tasks.filter((t) => !t.completed);
+    if (pending.length === 0) return;
+    const st = getStationById(pending[0].stationId);
+    if (!st) return;
+    const dx = st.x - bot.x;
+    const dy = st.y - bot.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 24) {
+      mem.taskStationId = st.id;
+      mem.actionTimer = 2.6;
+    } else {
+      engine.movePlayer(bot, dx / dist, dy / dist, dt);
+    }
+  }
+
+  private observeWorld(bot: Player, mem: BotMemory, engine: GameEngine): void {
+    const now = performance.now();
+    const vision = (engine.sabotage?.id === 'lights' ? 200 : 350) * engine.settings.visionMultiplier;
+    for (const other of engine.players) {
+      if (other.id === bot.id || !other.alive) continue;
+      const d = Math.hypot(other.x - bot.x, other.y - bot.y);
+      if (d > vision || !hasLineOfSight(bot.x, bot.y, other.x, other.y)) continue;
+      const room = getRoomAt(other.x, other.y);
+      const roomName = room?.name ?? 'CORRIDOR';
+      // Shapeshifter disguise fools bot observers into logging the disguised identity!
+      const apparentId = other.disguisePlayerId ?? other.id;
+      mem.lastSawPlayer.set(apparentId, { roomName, time: now });
+
+      // Buddy trust builds slowly when walking peacefully together
+      if (engine.bodies.length === 0 && d < 180) {
+        mem.trust.set(apparentId, Math.min(3, (mem.trust.get(apparentId) ?? 0) + 0.01));
+      }
+
+      for (const body of engine.bodies) {
+        if (Math.hypot(other.x - body.x, other.y - body.y) < 175) {
+          mem.seenNearBody.set(apparentId, (mem.seenNearBody.get(apparentId) ?? 0) + 1);
+          mem.suspicion.set(apparentId, (mem.suspicion.get(apparentId) ?? 0) + 2.8);
+        }
+      }
+    }
+  }
+
+  private runImpostorTactics(bot: Player, mem: BotMemory, engine: GameEngine): boolean {
+    const avail = engine.getActionAvailability(bot);
+    // Shapeshifter bots morph into an isolated crewmate when out of sight!
+    if (avail.canMorph && Math.random() < 0.015) {
+      let witnesses = 0;
+      for (const p of engine.players) {
+        if (p.id === bot.id || !p.alive || p.role === 'IMPOSTOR') continue;
+        if (Math.hypot(p.x - bot.x, p.y - bot.y) < 320 && hasLineOfSight(bot.x, bot.y, p.x, p.y)) {
+          witnesses++;
+        }
+      }
+      if (witnesses === 0) {
+        const candidates = engine.players.filter((p) => p.alive && p.role === 'CREW');
+        if (candidates.length > 0) {
+          const disguise = candidates[Math.floor(Math.random() * candidates.length)];
+          engine.morphInto(bot, disguise.id);
+        }
+      }
+    }
+
+    if (avail.eliminateTarget) {
+      let witnesses = 0;
+      for (const p of engine.players) {
+        if (p.id === bot.id || p.id === avail.eliminateTarget.id || !p.alive || p.role === 'IMPOSTOR') continue;
+        const d = Math.hypot(p.x - bot.x, p.y - bot.y);
+        const sight = engine.sabotage?.id === 'lights' ? 190 : 340;
+        if (d < sight && hasLineOfSight(bot.x, bot.y, p.x, p.y)) witnesses++;
+      }
+      if (witnesses === 0 || (witnesses === 1 && Math.random() < 0.12)) {
+        engine.tryEliminate(bot, avail.eliminateTarget);
+        const nearVent = VENTS.find((v) => Math.hypot(v.x - bot.x, v.y - bot.y) < 230);
+        if (nearVent && Math.random() < 0.65) {
+          const destId = nearVent.linksTo[Math.floor(Math.random() * nearVent.linksTo.length)];
+          engine.toggleVent(bot, nearVent.id);
+          engine.travelVent(bot, destId);
+          mem.actionTimer = 1.4;
+          this.recordVentSighting(bot, engine);
+        } else {
+          const farRoom = ROOMS[Math.floor(Math.random() * ROOMS.length)];
+          mem.path = findPath(bot.x, bot.y, farRoom.rect.x + farRoom.rect.w * 0.5, farRoom.rect.y + farRoom.rect.h * 0.5);
+        }
+        return true;
+      }
+    }
+
+    if (avail.canSabotage && Math.random() < 0.0024) {
+      const r = Math.random();
+      if (r < 0.34) engine.triggerSabotage('lights');
+      else if (r < 0.62) engine.triggerSabotage('reactor');
+      else if (r < 0.82) engine.triggerSabotage('comms');
+      else engine.triggerSabotage('doors');
+    }
+    return false;
+  }
+
+  private chooseDestination(bot: Player, mem: BotMemory, engine: GameEngine): void {
+    // Crew bots rush to investigate active Noisemaker alert beacons!
+    if (bot.role === 'CREW' && engine.noiseAlert && performance.now() < engine.noiseAlert.until) {
+      mem.taskStationId = null;
+      mem.path = findPath(bot.x, bot.y, engine.noiseAlert.x, engine.noiseAlert.y);
+      return;
+    }
+
+    if (bot.role === 'CREW' && engine.sabotage) {
+      const chance = engine.sabotage.id === 'reactor' ? 0.9 : 0.65;
+      if (Math.random() < chance) {
+        mem.taskStationId = 'FIX_SABOTAGE';
+        if (!engine.sabotage.fixedA) {
+          mem.fixNode = 'A';
+          mem.path = findPath(bot.x, bot.y, engine.sabotage.fixX, engine.sabotage.fixY);
+          return;
+        }
+        if (!engine.sabotage.fixedB && engine.sabotage.fixBX !== undefined && engine.sabotage.fixBY !== undefined) {
+          mem.fixNode = 'B';
+          mem.path = findPath(bot.x, bot.y, engine.sabotage.fixBX, engine.sabotage.fixBY);
+          return;
+        }
+      }
+    }
+
+    if (bot.role === 'CREW') {
+      const pending = bot.tasks.filter((t) => !t.completed);
+      if (pending.length > 0) {
+        const chosen = pending[Math.floor(Math.random() * pending.length)];
+        const st = getStationById(chosen.stationId);
+        if (st) {
+          mem.taskStationId = st.id;
+          mem.path = findPath(bot.x, bot.y, st.x, st.y);
+          return;
+        }
+      }
+    } else {
+      const aliveCrew = engine.players.filter((p) => p.alive && p.role === 'CREW');
+      if (bot.eliminateCooldown <= 4 && aliveCrew.length > 0 && Math.random() < 0.6) {
+        const target = aliveCrew[Math.floor(Math.random() * aliveCrew.length)];
+        mem.taskStationId = null;
+        mem.path = findPath(bot.x, bot.y, target.x, target.y);
+        return;
+      }
+      const fake = TASK_STATIONS[Math.floor(Math.random() * TASK_STATIONS.length)];
+      mem.taskStationId = fake.id;
+      mem.path = findPath(bot.x, bot.y, fake.x, fake.y);
+      return;
+    }
+
+    const room = ROOMS[Math.floor(Math.random() * ROOMS.length)];
+    mem.taskStationId = null;
+    mem.path = findPath(
+      bot.x,
+      bot.y,
+      room.rect.x + 80 + Math.random() * (room.rect.w - 160),
+      room.rect.y + 80 + Math.random() * (room.rect.h - 160)
+    );
+  }
+
+  updateMeeting(engine: GameEngine, votingOpen: boolean): void {
+    if (!engine.meeting) return;
+    const now = performance.now();
+
+    for (const bot of engine.players) {
+      if (!bot.isBot || !bot.alive) continue;
+      const mem = this.getMem(bot.id);
+
+      if (!mem.hasChatted && now >= mem.chatScheduledAt) {
+        mem.hasChatted = true;
+        this.emitBotStatement(bot, mem, engine);
+      }
+
+      if (votingOpen && !engine.meeting.votes[bot.id] && now >= mem.voteScheduledAt) {
+        const choice = this.pickVoteTarget(bot, mem, engine);
+        engine.castVote(bot.id, choice);
+      }
+    }
+  }
+
+  private emitBotStatement(bot: Player, mem: BotMemory, engine: GameEngine): void {
+    const meeting = engine.meeting;
+    if (!meeting) return;
+    const now = performance.now();
+
+    if (bot.role === 'CREW') {
+      if (mem.sawVenting.size > 0) {
+        const targetId = Array.from(mem.sawVenting)[0];
+        const target = engine.players.find((p) => p.id === targetId && p.alive);
+        if (target) {
+          engine.addChatMessage(bot, `I saw ${target.name} use a vent.`, 'alert');
+          return;
+        }
+      }
+      if (mem.seenNearBody.size > 0) {
+        const [targetId] = Array.from(mem.seenNearBody.entries()).sort((a, b) => b[1] - a[1])[0];
+        const target = engine.players.find((p) => p.id === targetId && p.alive);
+        if (target) {
+          const room = meeting.bodyRoomName ?? 'that hall';
+          engine.addChatMessage(bot, `${target.name} was right near ${room}.`, 'eye');
+          return;
+        }
+      }
+      if (mem.verifiedVisual.size > 0) {
+        const safeId = Array.from(mem.verifiedVisual)[0];
+        const safeP = engine.players.find((p) => p.id === safeId && p.alive);
+        if (safeP) {
+          engine.addChatMessage(bot, `${safeP.name} is safe, saw a visual task.`, 'shield');
+          return;
+        }
+      }
+
+      // When Comms were sabotaged, bots report degraded intel naturally
+      if (engine.sabotage?.id === 'comms' && Math.random() < 0.5) {
+        engine.addChatMessage(bot, 'Comms were down, I missed the timing.', 'alert');
+        return;
+      }
+
+      // Specific room + timestamp sighting clue
+      const sightings = Array.from(mem.lastSawPlayer.entries())
+        .map(([id, s]) => ({ id, s, age: Math.round((now - s.time) / 1000) }))
+        .filter((x) => x.age < 35 && engine.players.some((p) => p.id === x.id && p.alive))
+        .sort((a, b) => a.age - b.age);
+
+      if (sightings.length > 0 && Math.random() < 0.72) {
+        const pick = sightings[0];
+        const p = engine.players.find((pl) => pl.id === pick.id);
+        if (p) {
+          engine.addChatMessage(bot, `Saw ${p.name} in ${pick.s.roomName} ${Math.max(2, pick.age)}s ago.`, 'search');
+          return;
+        }
+      }
+
+      const lines: Array<{ text: string; icon: QuickIconId }> = [
+        { text: `I was in ${mem.myLastRoom}.`, icon: 'check' },
+        { text: 'Where was the report?', icon: 'question' },
+        { text: 'Skip if we have no proof.', icon: 'shield' },
+      ];
+      const pick = lines[Math.floor(Math.random() * lines.length)];
+      engine.addChatMessage(bot, pick.text, pick.icon);
+    } else {
+      // Impostor crafts plausible room alibi or shifts suspicion
+      const crew = engine.players.filter((p) => p.alive && p.role === 'CREW');
+      const fakeRoom = ROOMS[Math.floor(Math.random() * ROOMS.length)].name;
+      if (Math.random() < 0.38 && crew.length > 0) {
+        const frame = crew[Math.floor(Math.random() * crew.length)];
+        engine.addChatMessage(bot, `${frame.name} was quiet near ${fakeRoom}.`, 'eye');
+      } else {
+        const lines: Array<{ text: string; icon: QuickIconId }> = [
+          { text: `I was doing tasks in ${fakeRoom}.`, icon: 'check' },
+          { text: 'Any witnesses?', icon: 'question' },
+          { text: 'Vote skip for now?', icon: 'arrow' },
+        ];
+        const pick = lines[Math.floor(Math.random() * lines.length)];
+        engine.addChatMessage(bot, pick.text, pick.icon);
+      }
+    }
+  }
+
+  private pickVoteTarget(bot: Player, mem: BotMemory, engine: GameEngine): string {
+    const alive = engine.players.filter((p) => p.alive && p.id !== bot.id);
+    if (alive.length === 0) return 'SKIP';
+
+    if (bot.role === 'CREW') {
+      // Factor in meeting chat consensus softly
+      const msgText = (engine.meeting?.messages ?? []).map((m) => m.text.toLowerCase()).join(' ');
+      let bestId = 'SKIP';
+      let bestScore = 1.6;
+      for (const p of alive) {
+        let s = (mem.suspicion.get(p.id) ?? 0) - (mem.trust.get(p.id) ?? 0) * 0.8 + Math.random() * 0.55;
+        if (mem.verifiedVisual.has(p.id)) s -= 4;
+        if (msgText.includes(`${p.name.toLowerCase()} use a vent`)) s += 2.2;
+        if (msgText.includes(`${p.name.toLowerCase()} was right near`)) s += 1.4;
+        if (s > bestScore) {
+          bestScore = s;
+          bestId = p.id;
+        }
+      }
+      return bestId;
+    }
+
+    if (Math.random() < 0.5) return 'SKIP';
+    const crew = alive.filter((p) => p.role === 'CREW');
+    if (crew.length === 0) return 'SKIP';
+    return crew[Math.floor(Math.random() * crew.length)].id;
+  }
+}

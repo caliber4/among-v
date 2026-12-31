@@ -1,0 +1,22 @@
+{
+  "name": "among-v",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Original social deduction game engineered for universal UX and 24-hour stability.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "server": "node server/index.mjs",
+    "test:soak": "node scripts/soak-test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}

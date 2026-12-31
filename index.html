@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b111c" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="48x48" href="./icon.png" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" href="./icon.png" />
+    <title>Among V</title>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <h1 class="sr-only">Among V</h1>
+      <main id="viewport" class="viewport" aria-label="Among V game viewport">
+        <canvas id="game-canvas" class="game-canvas" aria-label="Aegis Station live game board"></canvas>
+        <div id="ui-root" class="ui-root"></div>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
