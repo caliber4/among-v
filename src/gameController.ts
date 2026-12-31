@@ -198,6 +198,12 @@ export class GameController {
         this.setScreen('LOBBY');
       },
       onHostOnline: () => {
+        if (this.f4t.active || (window.location.hostname.endsWith('.github.io') && !import.meta.env.VITE_WS_URL)) {
+          this.menus.closeOnlineModal();
+          this.setScreen('LOBBY');
+          this.showToast('In Free4Talk, everyone in the room joins automatically via Lobby.', 'info');
+          return;
+        }
         this.audio.unlock();
         this.net.connect(
           wsUrl(),
@@ -213,6 +219,12 @@ export class GameController {
         this.syncRoster();
       },
       onJoinRoom: (code) => {
+        if (this.f4t.active || (window.location.hostname.endsWith('.github.io') && !import.meta.env.VITE_WS_URL)) {
+          this.menus.closeOnlineModal();
+          this.setScreen('LOBBY');
+          this.showToast('In Free4Talk, everyone in the room joins automatically via Lobby.', 'info');
+          return;
+        }
         this.audio.unlock();
         this.net.connect(
           wsUrl(),
@@ -338,6 +350,7 @@ export class GameController {
 
     this.f4t = new Free4TalkBridge({
       onReady: (_me, participants, mode) => {
+        this.menus.closeOnlineModal();
         this.audio.setForceMuted(mode === 'MINIMIZED');
         this.syncF4TRoster(participants);
         this.setScreen('LOBBY');

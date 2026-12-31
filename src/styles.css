@@ -2507,6 +2507,10 @@ input:focus-visible,
   outline-offset: 1px;
 }
 
+.hero-sub-row > :only-child {
+  grid-column: 1 / -1;
+}
+
 .f4t-me-badge {
   min-height: 36px;
   display: flex;

@@ -106,6 +106,7 @@ export class MenusOverlay {
     this.lastOnlineStatus = onlineStatus;
     const suit = SUIT_PALETTES[prefs.suitIndex] ?? SUIT_PALETTES[0];
     const wins = (stats?.crewWins ?? 0) + (stats?.impWins ?? 0);
+    const inIframe = typeof window !== 'undefined' && window.parent !== window;
     this.menuEl.innerHTML = `
       <div class="menu-hero">
         <div class="hero-logo">
@@ -135,9 +136,13 @@ export class MenusOverlay {
             <button type="button" class="btn-chunky btn-steel" data-lobby>
               ${iconSvg('users', 20)}<span>LOBBY</span>
             </button>
-            <button type="button" class="btn-chunky btn-cobalt" data-open-online>
-              ${iconSvg('bolt', 20)}<span>ONLINE</span>
-            </button>
+            ${
+              inIframe
+                ? ''
+                : `<button type="button" class="btn-chunky btn-cobalt" data-open-online>
+                    ${iconSvg('bolt', 20)}<span>ONLINE</span>
+                  </button>`
+            }
           </div>
           <div class="hero-foot">
             <button type="button" class="btn-chip" data-open-howto>
@@ -313,6 +318,10 @@ export class MenusOverlay {
         this.openHowToModal(next);
       });
     });
+  }
+
+  closeOnlineModal(): void {
+    this.onlineEl.classList.add('hidden');
   }
 
   private openOnlineModal(): void {
