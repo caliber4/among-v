@@ -127,7 +127,7 @@ export class HudOverlay {
               <button type="button" class="sab-choice" data-sab-kind="doors">${iconSvg('shield', 16)} <span>DOORS</span></button>
             </div>
             <button type="button" class="act-btn act-sab hidden" data-sab disabled aria-label="Sabotage">
-              ${iconSvg('sabotage', 26)}<span>SABOTAGE</span><em class="cd" data-sab-cd></em>
+              ${iconSvg('sabotage', 26)}<span class="lbl-full">SABOTAGE</span><span class="lbl-short">SAB</span><em class="cd" data-sab-cd></em>
             </button>
           </div>
           <button type="button" class="act-btn act-elim hidden" data-elim disabled aria-label="Eliminate">
@@ -250,7 +250,7 @@ export class HudOverlay {
   }
 
   private updateJoy(cx: number, cy: number): void {
-    const maxR = 44;
+    const maxR = typeof window !== 'undefined' && window.innerWidth <= 560 ? 28 : 44;
     const dx = cx - this.joyOriginX;
     const dy = cy - this.joyOriginY;
     const dist = Math.hypot(dx, dy);
@@ -263,7 +263,18 @@ export class HudOverlay {
 
   show(visible: boolean): void {
     this.el.classList.toggle('hidden', !visible);
-    if (visible) this.hintStartTime = performance.now();
+    if (visible) {
+      this.hintStartTime = performance.now();
+      if (typeof window !== 'undefined' && window.innerWidth < 760) {
+        this.tasksCollapsed = true;
+        this.taskListEl.classList.add('hidden');
+        const toggle = this.el.querySelector('[data-toggle-tasks]') as HTMLButtonElement | null;
+        if (toggle) {
+          toggle.setAttribute('aria-expanded', 'false');
+          toggle.textContent = 'SHOW';
+        }
+      }
+    }
     if (!visible) {
       this.sabMenu.classList.add('hidden');
       this.ventMenu.classList.add('hidden');

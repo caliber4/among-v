@@ -762,6 +762,7 @@ input:focus-visible,
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 11px;
   font-weight: 900;
   letter-spacing: 0.08em;
@@ -1060,6 +1061,8 @@ input:focus-visible,
   transform: translateY(3px);
   box-shadow: 0 1px 0 var(--ink);
 }
+
+.act-btn .lbl-short { display: none; }
 
 .act-btn .cd {
   position: absolute;
@@ -1921,10 +1924,120 @@ input:focus-visible,
   .meeting-body { grid-template-columns: 1fr; }
   .vote-grid { grid-template-columns: 1fr; max-height: 190px; }
   .meeting-chat { max-height: 180px; }
-  .act-btn { width: 64px; height: 64px; }
-  .joystick-zone { width: 102px; height: 102px; }
-  .joystick-base { width: 88px; height: 88px; }
+  .act-btn { width: 62px; height: 62px; font-size: 8.5px; letter-spacing: 0.02em; gap: 1px; }
+  .act-btn svg { width: 21px; height: 21px; }
+  .joystick-zone { width: 96px; height: 96px; flex-shrink: 0; }
+  .joystick-base { width: 82px; height: 82px; }
   .switch-row { gap: 5px; }
+}
+
+@media (max-width: 560px) {
+  .hud { padding: 8px; }
+  .hud-top {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .task-progress-wrap {
+    width: auto;
+    min-width: 0;
+    max-width: calc(100% - 170px);
+    padding: 6px 8px;
+  }
+  .task-progress-label {
+    gap: 6px;
+    font-size: 10px;
+  }
+  .task-progress-meta {
+    gap: 4px;
+  }
+  .task-checklist {
+    max-width: 190px;
+  }
+  .hud-top-right {
+    margin-left: auto;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .role-chip {
+    min-height: 34px;
+    padding: 0 8px;
+    font-size: 10px;
+    letter-spacing: 0.04em;
+  }
+  .hud-icon-btn,
+  .icon-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+  }
+  .hud-icon-btn svg,
+  .icon-btn svg {
+    width: 17px;
+    height: 17px;
+  }
+  .hud-bottom {
+    gap: 6px;
+    align-items: flex-end;
+  }
+  .joystick-zone {
+    width: 86px;
+    height: 86px;
+  }
+  .joystick-base {
+    width: 74px;
+    height: 74px;
+  }
+  .joystick-knob {
+    width: 32px;
+    height: 32px;
+  }
+  .action-cluster {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: flex-end;
+    gap: 6px;
+    max-width: calc(100% - 94px);
+  }
+  .act-btn {
+    width: 56px;
+    height: 56px;
+    font-size: 7.5px;
+    letter-spacing: 0;
+    line-height: 1;
+    gap: 2px;
+    padding: 2px;
+  }
+  .act-btn svg {
+    width: 19px;
+    height: 19px;
+  }
+  .act-btn .lbl-full { display: none; }
+  .act-btn .lbl-short { display: inline; }
+  .act-btn .cd {
+    min-width: 20px;
+    height: 20px;
+    font-size: 10px;
+    top: -4px;
+    right: -4px;
+  }
+  .sab-popover,
+  .vent-popover {
+    right: 0;
+    min-width: 132px;
+    max-width: calc(100vw - 24px);
+  }
+  .hint-toast {
+    bottom: 138px;
+    font-size: 11px;
+    padding: 6px 12px;
+  }
+  .sabotage-banner {
+    top: 60px;
+    font-size: 11px;
+    padding: 6px 12px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
