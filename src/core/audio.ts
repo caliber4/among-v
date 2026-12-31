@@ -7,8 +7,6 @@
  */
 
 const SFX_FILES: Record<string, string> = {
-  step1: './sfx/step1.mp3',
-  step2: './sfx/step2.mp3',
   click: './sfx/click.mp3',
   cam: './sfx/cam.mp3',
   door: './sfx/door.mp3',
@@ -28,42 +26,27 @@ const SFX_FILES: Record<string, string> = {
   lose: './sfx/lose.mp3',
 };
 
-const ROOM_AMBIENT_FREQ: Record<string, number> = {
-  reactor: 145,
-  engine: 165,
-  power: 185,
-  medbay: 270,
-  lab: 250,
-  bridge: 310,
-  cargo: 205,
-  atrium: 240,
-};
-
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private ambientGain: GainNode | null = null;
-  private ambientFilter: BiquadFilterNode | null = null;
-  private ambientOscs: OscillatorNode[] = [];
+  private noiseBuffer: AudioBuffer | null = null;
   private activeNodes = new Set<AudioNode>();
   private alarmTimers: number[] = [];
   private buffers = new Map<string, AudioBuffer>();
   private loadingStarted = false;
   private sfxEnabled = true;
-  private musicEnabled = true;
   private hapticsEnabled = true;
   private masterVolume = 0.7;
   private forceMuted = false;
-  private currentRoomId = 'atrium';
+  private stepParity = false;
   private lastBeatMs = 0;
 
   private get effectiveGain(): number {
     return this.forceMuted ? 0 : Math.max(0, Math.min(1, this.masterVolume)) * 0.6;
   }
 
-  configure(sfx: boolean, music: boolean, haptics: boolean, masterVolume?: number): void {
+  configure(sfx: boolean, _music: boolean, haptics: boolean, masterVolume?: number): void {
     this.sfxEnabled = sfx;
-    this.musicEnabled = music;
     this.hapticsEnabled = haptics;
     if (!sfx) this.clearAlarmTimers();
     if (masterVolume !== undefined && Number.isFinite(masterVolume)) {
@@ -76,7 +59,6 @@ export class SoundEngine {
         // Safe no-op
       }
     }
-    this.updateAmbientState();
   }
 
   setMasterVolume(volume: number): void {
@@ -102,7 +84,6 @@ export class SoundEngine {
         // Safe no-op
       }
     }
-    this.updateAmbientState();
   }
 
   /** Must be called from a user gesture to satisfy browser autoplay rules. */
@@ -117,6 +98,7 @@ export class SoundEngine {
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = this.effectiveGain;
         this.masterGain.connect(this.ctx.destination);
+        this.initNoiseBuffer();
       }
       if (this.ctx.state === 'suspended') {
         void this.ctx.resume();
@@ -125,10 +107,21 @@ export class SoundEngine {
         this.loadingStarted = true;
         this.preloadSamples();
       }
-      this.updateAmbientState();
     } catch {
       // Gracefully operate silently if audio is blocked
     }
+  }
+
+  private initNoiseBuffer(): void {
+    if (!this.ctx) return;
+    const len = Math.max(1, Math.floor(this.ctx.sampleRate * 0.065));
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      // Softened noise distribution avoids harsh digital hiss on steps
+      data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    }
+    this.noiseBuffer = buf;
   }
 
   private preloadSamples(): void {
@@ -189,15 +182,9 @@ export class SoundEngine {
     }
   }
 
-  setRoomAmbience(roomId: string): void {
-    const changed = this.currentRoomId !== roomId;
-    this.currentRoomId = roomId;
-    if (!changed || !this.ambientFilter || !this.ctx) return;
-    try {
-      this.ambientFilter.frequency.setTargetAtTime(ROOM_AMBIENT_FREQ[roomId] ?? 220, this.ctx.currentTime, 0.35);
-    } catch {
-      // Safe no-op
-    }
+  /** Continuous background ambience intentionally disabled for clean silent gameplay. */
+  setRoomAmbience(_roomId: string): void {
+    // No-op kept for caller compatibility
   }
 
   /** Pulses a subtle low tension heartbeat when Core meltdown nears zero. */
@@ -218,62 +205,6 @@ export class SoundEngine {
       }
     } catch {
       // Ignore unsupported environments
-    }
-  }
-
-  private updateAmbientState(): void {
-    if (!this.ctx || !this.masterGain) return;
-    const shouldPlay = this.musicEnabled && !this.forceMuted;
-    if (shouldPlay && this.ambientOscs.length === 0) {
-      const gain = this.ctx.createGain();
-      gain.gain.value = 0.036;
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = ROOM_AMBIENT_FREQ[this.currentRoomId] ?? 220;
-      filter.connect(gain);
-      gain.connect(this.masterGain);
-
-      const freqs = [55, 82.41, 110];
-      for (const f of freqs) {
-        const osc = this.ctx.createOscillator();
-        osc.type = f === 55 ? 'sine' : 'triangle';
-        osc.frequency.value = f;
-        osc.connect(filter);
-        osc.start();
-        this.ambientOscs.push(osc);
-      }
-      this.ambientGain = gain;
-      this.ambientFilter = filter;
-    } else if (!shouldPlay && this.ambientOscs.length > 0) {
-      this.stopAmbient();
-    }
-  }
-
-  private stopAmbient(): void {
-    for (const osc of this.ambientOscs) {
-      try {
-        osc.stop();
-        osc.disconnect();
-      } catch {
-        // Already stopped
-      }
-    }
-    this.ambientOscs = [];
-    if (this.ambientFilter) {
-      try {
-        this.ambientFilter.disconnect();
-      } catch {
-        // Ignore
-      }
-      this.ambientFilter = null;
-    }
-    if (this.ambientGain) {
-      try {
-        this.ambientGain.disconnect();
-      } catch {
-        // Ignore
-      }
-      this.ambientGain = null;
     }
   }
 
@@ -316,10 +247,54 @@ export class SoundEngine {
     }
   }
 
+  /** Soft, muffled alternating rubber-boot deck tap (zero harsh clicks or repetitive sample buzz). */
   playStep(): void {
-    const key = Math.random() < 0.5 ? 'step1' : 'step2';
-    if (!this.playSample(key, 0.28, 1.0, 0.12)) {
-      this.tone(110 + Math.random() * 25, 65, 0.055, 'triangle', 0.13);
+    if (this.forceMuted || !this.sfxEnabled || !this.ctx || !this.masterGain) return;
+    if (this.ctx.state !== 'running') return;
+    this.stepParity = !this.stepParity;
+    const now = this.ctx.currentTime;
+    const left = this.stepParity;
+    const jitter = (Math.random() - 0.5) * 14;
+
+    // 1. Soft low sole thump
+    this.tone(left ? 84 + jitter * 0.4 : 94 + jitter * 0.4, left ? 44 : 48, 0.042, 'sine', 0.055, 0);
+
+    // 2. Subtle filtered air/shoe-brush puff
+    if (!this.noiseBuffer) return;
+    try {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = (left ? 390 : 455) + jitter;
+      filter.Q.value = 1.6;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.06, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.048);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      this.activeNodes.add(src);
+      this.activeNodes.add(filter);
+      this.activeNodes.add(gain);
+      src.onended = () => {
+        try {
+          src.disconnect();
+          filter.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore
+        }
+        this.activeNodes.delete(src);
+        this.activeNodes.delete(filter);
+        this.activeNodes.delete(gain);
+      };
+      src.start(now);
+      src.stop(now + 0.055);
+    } catch {
+      // Safe no-op
     }
   }
 
@@ -466,7 +441,7 @@ export class SoundEngine {
 
   dispose(): void {
     this.clearAlarmTimers();
-    this.stopAmbient();
+    this.noiseBuffer = null;
     for (const node of this.activeNodes) {
       try {
         node.disconnect();

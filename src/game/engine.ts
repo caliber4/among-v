@@ -478,7 +478,7 @@ export class GameEngine {
       if (player.alive) {
         player.stepTimer -= dt;
         if (player.stepTimer <= 0) {
-          player.stepTimer = 0.28 / safeSpeed;
+          player.stepTimer = 0.34 / safeSpeed;
           this.effects.spawnFootprint(
             player.x + (Math.random() - 0.5) * 8,
             player.y + 18,
@@ -498,7 +498,7 @@ export class GameEngine {
         }
       }
     } else {
-      player.stepTimer = 0.08;
+      player.stepTimer = 0.12;
     }
 
     const targetX = player.x + player.vx * dt;

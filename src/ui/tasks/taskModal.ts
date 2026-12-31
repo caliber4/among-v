@@ -26,6 +26,7 @@ export class TaskModal {
     this.el.setAttribute('aria-label', 'Mini task');
     this.el.innerHTML = `
       <div class="task-card">
+        <i class="screw tl"></i><i class="screw tr"></i><i class="screw bl"></i><i class="screw br"></i>
         <div class="modal-header">
           <span class="modal-title" data-title>TASK</span>
           <div class="modal-header-right">

@@ -8,7 +8,7 @@ Track every external service or deployment configuration outside this repository
 ## Free4Talk External App Store (Primary Target)
 - [x] Built-in `postMessage` adapter (`src/net/free4talk.ts`), `MINIMIZED` audio mute, profile iframes, and `48x48` `public/icon.png` (`2026-12-31`).
 - [x] Publish `dist/` to a public GitHub Pages repo (`https://caliber4.github.io/among-v/`) via GitHub Actions `pages.yml` (`2026-12-31`).
-- [ ] Test in a live room with `?app-store-dev=true` and submit publishing email per `docs/FREE4TALK_PUBLISH.md`.
+- [x] Test in a live room with `?app-store-dev=true` and submit publishing email per `docs/FREE4TALK_PUBLISH.md` — **Approved** by Free4Talk support (`2027-01-01`).
 
 ## Optional Standalone Multiplayer Server (`server/index.mjs`)
 - [ ] Host `server/index.mjs` on a Node.js host supporting WebSockets (Railway, Render, Fly.io, or VPS).

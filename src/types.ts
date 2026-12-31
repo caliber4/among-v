@@ -295,6 +295,7 @@ export interface PlayerTaskState {
 
 export interface DisguiseLook {
   name: string;
+  f4tId?: string;
   suitIndex: number;
   visorTint: VisorTint;
   badgeStyle: BadgeStyle;
@@ -494,6 +495,7 @@ export interface SavedPrefs {
   masterVolume: number;       // 0..1
   hapticsEnabled: boolean;
   colorblindLabels: boolean;
+  joystickEnabled: boolean;
   hintsSeen: HintProgress;
   settings: GameSettings;
 }

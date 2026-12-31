@@ -78,31 +78,56 @@ export class MinimapOverlay {
     const sy = h / WORLD_H;
     const pulse = 0.5 + 0.5 * Math.sin(nowMs / 170);
 
-    ctx.fillStyle = '#0a1220';
+    ctx.fillStyle = '#0c1522';
     ctx.fillRect(0, 0, w, h);
 
-    // Corridors
-    ctx.fillStyle = '#243347';
+    // Subtle tactical blueprint grid
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+    ctx.lineWidth = 1;
+    for (let gx = 32; gx < w; gx += 32) {
+      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+    }
+    for (let gy = 32; gy < h; gy += 32) {
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+    }
+
+    // Corridors with crisp outer ink outline
+    ctx.fillStyle = '#0a0e14';
+    for (const c of CORRIDORS) {
+      ctx.fillRect(c.x * sx - 2, c.y * sy - 2, c.w * sx + 4, c.h * sy + 4);
+    }
+    ctx.fillStyle = '#2d4157';
     for (const c of CORRIDORS) {
       ctx.fillRect(c.x * sx, c.y * sy, c.w * sx, c.h * sy);
     }
 
-    // Rooms
+    // Rooms with bold comic outline & subtle top highlight bevel
     for (const rm of ROOMS) {
-      ctx.fillStyle = '#2f435c';
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 2;
-      ctx.fillRect(rm.rect.x * sx, rm.rect.y * sy, rm.rect.w * sx, rm.rect.h * sy);
-      ctx.strokeRect(rm.rect.x * sx, rm.rect.y * sy, rm.rect.w * sx, rm.rect.h * sy);
+      const rx = rm.rect.x * sx;
+      const ry = rm.rect.y * sy;
+      const rw = rm.rect.w * sx;
+      const rh = rm.rect.h * sy;
+      ctx.fillStyle = '#3b536d';
+      ctx.strokeStyle = '#0a0e14';
+      ctx.lineWidth = 3;
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+      ctx.fillRect(rx + 2, ry + 2, rw - 4, 4);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rx + 2, ry + 2, rw - 4, rh - 4);
 
-      ctx.font = '800 12px ui-rounded, system-ui, sans-serif';
+      ctx.font = '900 12px ui-rounded, system-ui, sans-serif';
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       const labelX = (rm.rect.x + rm.rect.w / 2) * sx;
-      const labelY = (rm.rect.y + 32) * sy + 4;
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = 'rgba(9, 15, 26, 0.85)';
+      const labelY = (rm.rect.y + 34) * sy + 5;
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#0a0e14';
       ctx.strokeText(rm.name, labelX, labelY);
-      ctx.fillStyle = 'rgba(241, 245, 249, 0.94)';
+      ctx.fillStyle = '#f8fafc';
       ctx.fillText(rm.name, labelX, labelY);
     }
 

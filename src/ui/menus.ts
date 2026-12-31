@@ -218,6 +218,7 @@ export class MenusOverlay {
           ${onlineStatus ? `<div class="online-note" data-menu-online-status role="status">${esc(onlineStatus)}</div>` : ''}
         </div>
       </div>
+      <div class="menu-credit">Built by <strong>kidnapper</strong></div>
     `;
 
     this.menuEl.querySelector('[data-quick]')?.addEventListener('click', () => this.cb.onQuickPlay());
@@ -1122,6 +1123,10 @@ export class MenusOverlay {
     this.bannerEl.classList.add('hidden');
   }
 
+  get isSettingsOpen(): boolean {
+    return !this.settingsEl.classList.contains('hidden');
+  }
+
   openSettings(prefs: SavedPrefs, inGame = false, isHost = true): void {
     this.clearDisarmTimers();
     const onMainMenu = !inGame && !this.menuEl.classList.contains('hidden');
@@ -1138,8 +1143,8 @@ export class MenusOverlay {
             <input type="range" min="0" max="100" step="5" value="${volPct}" data-vol />
           </div>
           <label class="toggle-row"><span>Sound Effects</span><input type="checkbox" data-pref="sfxEnabled" ${prefs.sfxEnabled ? 'checked' : ''} /></label>
-          <label class="toggle-row"><span>Ambient Audio</span><input type="checkbox" data-pref="musicEnabled" ${prefs.musicEnabled ? 'checked' : ''} /></label>
           <label class="toggle-row"><span>Touch Haptics</span><input type="checkbox" data-pref="hapticsEnabled" ${prefs.hapticsEnabled ? 'checked' : ''} /></label>
+          <label class="toggle-row"><span>Fixed Joystick (Mobile)</span><input type="checkbox" data-pref="joystickEnabled" ${prefs.joystickEnabled ? 'checked' : ''} /></label>
           <label class="toggle-row"><span>Color Names on Suits</span><input type="checkbox" data-pref="colorblindLabels" ${prefs.colorblindLabels ? 'checked' : ''} /></label>
         </div>
         <div class="settings-actions-grid">
@@ -1175,7 +1180,7 @@ export class MenusOverlay {
 
     this.settingsEl.querySelectorAll('[data-pref]').forEach((el) => {
       el.addEventListener('change', () => {
-        const key = (el as HTMLElement).dataset.pref as 'sfxEnabled' | 'musicEnabled' | 'hapticsEnabled' | 'colorblindLabels';
+        const key = (el as HTMLElement).dataset.pref as 'sfxEnabled' | 'musicEnabled' | 'hapticsEnabled' | 'colorblindLabels' | 'joystickEnabled';
         this.cb.onUpdatePrefs({ [key]: (el as HTMLInputElement).checked });
       });
     });

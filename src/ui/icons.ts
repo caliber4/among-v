@@ -50,18 +50,18 @@ export function iconSvg(
 
   switch (name) {
     case 'use':
-      return `<svg ${fill}><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm2 4v2h10V8H7zm5 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg>`;
+      return `<svg ${fill}><path d="M5 4h14a2.5 2.5 0 0 1 2.5 2.5v11A2.5 2.5 0 0 1 19 20H5a2.5 2.5 0 0 1-2.5-2.5v-11A2.5 2.5 0 0 1 5 4z" fill="currentColor" stroke="#0a0e14" stroke-width="1.6"/><path d="M6.5 7.5h11v3h-11z" fill="#0a0e14" opacity="0.28"/><circle cx="12" cy="14.5" r="3" fill="#ffffff" stroke="#0a0e14" stroke-width="1.4"/></svg>`;
     case 'report':
-      return `<svg ${fill}><path d="M3 10.2l11.5-5.6v14.8L3 13.8V10.2zm13-2.5l4.2-1.1a1 1 0 0 1 1.2 1v8.8a1 1 0 0 1-1.2 1L16 16.3V7.7zM6.5 14.8l2.5 5.4H6.2l-2-5.4h2.3z"/></svg>`;
+      return `<svg ${fill}><path d="M3 9.8l12-5.5v15.4L3 14.2z" fill="currentColor" stroke="#0a0e14" stroke-width="1.5" stroke-linejoin="round"/><path d="M15.8 7.6l4.4-1.2a1.1 1.1 0 0 1 1.3 1.1v9a1.1 1.1 0 0 1-1.3 1.1l-4.4-1.2z" fill="currentColor" stroke="#0a0e14" stroke-width="1.4"/><path d="M6.2 14.6l2.4 5.4H6.1l-2-5.4z" fill="currentColor" stroke="#0a0e14" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.2 9.4l7-3v2l-7 2.2z" fill="#ffffff" opacity="0.35"/></svg>`;
     case 'eliminate':
-      return `<svg ${fill}><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.6 7.4L13.9 12l2.7 2.6-2 2L12 13.9l-2.6 2.7-2-2L10.1 12 7.4 9.4l2-2L12 10.1l2.6-2.7 2 2z"/></svg>`;
+      return `<svg ${fill}><path d="M12 2.2l2.6 5.6 6 .7-4.5 4.2 1.2 6-5.3-3-5.3 3 1.2-6-4.5-4.2 6-.7z" fill="currentColor" stroke="#0a0e14" stroke-width="1.5" stroke-linejoin="round"/><path d="M9.4 9.6l5.2 5.2M14.6 9.6l-5.2 5.2" stroke="#0a0e14" stroke-width="2.4" stroke-linecap="round"/></svg>`;
     case 'vent':
-      return `<svg ${fill}><path d="M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5zm3 2.5v2.2h12V7.5H6zm0 4.4v2.2h12v-2.2H6zm0 4.4v2.2h12v-2.2H6z"/></svg>`;
+      return `<svg ${fill}><rect x="2.5" y="3.5" width="19" height="17" rx="3" fill="currentColor" stroke="#0a0e14" stroke-width="1.6"/><rect x="5.5" y="6.8" width="13" height="2.4" rx="1" fill="#0a0e14"/><rect x="5.5" y="10.8" width="13" height="2.4" rx="1" fill="#0a0e14"/><rect x="5.5" y="14.8" width="13" height="2.4" rx="1" fill="#0a0e14"/></svg>`;
     case 'sabotage':
     case 'bolt':
-      return `<svg ${fill}><path d="M13.5 1.8L4 13.6h6.4L9.2 22.2l10.8-12h-6.6l.1-8.4z"/></svg>`;
+      return `<svg ${fill}><path d="M13.8 1.8L3.8 13.5h6.5L8.9 22.2l11.3-12h-6.6l.2-8.4z" fill="currentColor" stroke="#0a0e14" stroke-width="1.5" stroke-linejoin="round"/><path d="M12.6 5.4L6.8 12.2h3.4z" fill="#ffffff" opacity="0.38"/></svg>`;
     case 'map':
-      return `<svg ${fill}><path d="M2.5 5.8L8.5 3.5l7 2.6 6-2.3v14.4l-6 2.3-7-2.6-6 2.3V5.8zm6.8.2v10.2l5.4 2V8L9.3 6z"/></svg>`;
+      return `<svg ${fill}><path d="M2.5 5.8L8.5 3.5l7 2.6 6-2.3v14.4l-6 2.3-7-2.6-6 2.3V5.8z" fill="currentColor" stroke="#0a0e14" stroke-width="1.4" stroke-linejoin="round"/><path d="M8.5 3.5v14.4M15.5 6.1v14.4" stroke="#0a0e14" stroke-width="1.5"/></svg>`;
     case 'settings':
       return `<svg ${stroke}><circle cx="12" cy="12" r="3.4" fill="currentColor" stroke="none"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1-2 2-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21h-3v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1-2-2 .1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3v-3h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1 2-2 .1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3h3v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1 2 2-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21v3h-.2a1.6 1.6 0 0 0-1.4 1z"/></svg>`;
     case 'soundOn':

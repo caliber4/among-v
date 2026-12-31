@@ -65,6 +65,7 @@ export function getDefaultPrefs(): SavedPrefs {
     masterVolume: 0.7,
     hapticsEnabled: true,
     colorblindLabels: false,
+    joystickEnabled: false,
     hintsSeen: {
       moved: false,
       interacted: false,
@@ -105,6 +106,7 @@ export function loadPrefs(): SavedPrefs {
       hapticsEnabled: typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : base.hapticsEnabled,
       colorblindLabels:
         !migrated && typeof parsed.colorblindLabels === 'boolean' ? parsed.colorblindLabels : false,
+      joystickEnabled: typeof parsed.joystickEnabled === 'boolean' ? parsed.joystickEnabled : false,
       hintsSeen: {
         moved: Boolean(parsed.hintsSeen?.moved),
         interacted: Boolean(parsed.hintsSeen?.interacted),

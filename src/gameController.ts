@@ -11,6 +11,7 @@ import { GameRenderer } from './game/renderer';
 import { MultiplayerClient } from './net/client';
 import { F4TParticipant, Free4TalkBridge } from './net/free4talk';
 import { ActionAvailability, BadgeStyle, CareerStats, CardStyle, GameSettings, HatId, NetRoomSnapshot, Player, QuickIconId, SUIT_PALETTES, SabotageKind, SavedPrefs, ScreenMode, VisorTint } from './types';
+import { FloatingNamesOverlay } from './ui/floatingNames';
 import { HudOverlay } from './ui/hud';
 import { MeetingOverlay } from './ui/meeting';
 import { MenusOverlay } from './ui/menus';
@@ -44,6 +45,7 @@ export class GameController {
   private engine: GameEngine;
   private renderer: GameRenderer;
   private loop: FixedLoop;
+  private floatingNames: FloatingNamesOverlay;
   private hud: HudOverlay;
   private meetingUi: MeetingOverlay;
   private menus: MenusOverlay;
@@ -66,9 +68,13 @@ export class GameController {
   private toastEl: HTMLDivElement;
 
   private screen: ScreenMode = 'MENU';
+  private canvas: HTMLCanvasElement;
   private keys = new Set<string>();
   private joyX = 0;
   private joyY = 0;
+  private dragPointerId: number | null = null;
+  private dragOriginX = 0;
+  private dragOriginY = 0;
   private lastHudUpdate = 0;
   private lastMeetingUpdate = 0;
   private lastNetMoveAt = 0;
@@ -93,6 +99,7 @@ export class GameController {
   private disposed = false;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
+    this.canvas = canvas;
     this.prefs = loadPrefs();
     this.stats = loadStats();
     this.audio.configure(this.prefs.sfxEnabled, this.prefs.musicEnabled, this.prefs.hapticsEnabled, this.prefs.masterVolume);
@@ -176,6 +183,7 @@ export class GameController {
       },
     });
 
+    this.floatingNames = new FloatingNamesOverlay(uiRoot);
     this.hud = new HudOverlay(uiRoot, {
       onUse: () => this.triggerUse(),
       onReport: () => this.triggerReport(),
@@ -277,7 +285,11 @@ export class GameController {
         this.prefs = { ...this.prefs, ...patch };
         savePrefs(this.prefs);
         this.audio.configure(this.prefs.sfxEnabled, this.prefs.musicEnabled, this.prefs.hapticsEnabled, this.prefs.masterVolume);
-        this.hud.setMuted(!this.prefs.sfxEnabled && !this.prefs.musicEnabled);
+        this.hud.setMuted(!this.prefs.sfxEnabled);
+        if (patch.joystickEnabled !== undefined) {
+          this.hud.setJoystickEnabled(this.prefs.joystickEnabled);
+          this.clearFloatingDrag();
+        }
         const profileChanged =
           patch.playerName !== undefined ||
           patch.suitIndex !== undefined ||
@@ -397,7 +409,8 @@ export class GameController {
       },
     });
 
-    this.hud.setMuted(!this.prefs.sfxEnabled && !this.prefs.musicEnabled);
+    this.hud.setMuted(!this.prefs.sfxEnabled);
+    this.hud.setJoystickEnabled(this.prefs.joystickEnabled);
     this.bindGlobalEvents();
     this.setupFsmListeners();
 
@@ -497,6 +510,7 @@ export class GameController {
     this.disposer.listen(window, 'keyup', (e) => this.keys.delete(e.code));
     this.disposer.listen(window, 'blur', () => {
       this.keys.clear();
+      this.clearFloatingDrag();
       this.joyX = 0;
       this.joyY = 0;
       this.hud.resetJoystick();
@@ -507,15 +521,103 @@ export class GameController {
     this.disposer.listen(document, 'visibilitychange', () => {
       if (document.hidden) {
         this.keys.clear();
+        this.clearFloatingDrag();
         this.joyX = 0;
         this.joyY = 0;
         this.hud.resetJoystick();
       }
     });
+
+    // Floating touch-drag anywhere on canvas (default mobile movement when Fixed Joystick is OFF)
+    const maxR = 44;
+    const deadzone = 6;
+    const fullSpeedR = 30;
+    const updateDrag = (cx: number, cy: number): void => {
+      let dx = cx - this.dragOriginX;
+      let dy = cy - this.dragOriginY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        // Gently slide the anchor ring behind the thumb for effortless cornering & reversals
+        const nx = dx / dist;
+        const ny = dy / dist;
+        this.dragOriginX = cx - nx * maxR;
+        this.dragOriginY = cy - ny * maxR;
+        dx = nx * maxR;
+        dy = ny * maxR;
+      }
+      const clampedDist = Math.hypot(dx, dy);
+      if (clampedDist < deadzone) {
+        this.joyX = 0;
+        this.joyY = 0;
+        if (this.screen === 'GAME') this.hud.showFloatingStick(this.dragOriginX, this.dragOriginY, dx, dy);
+        return;
+      }
+      const mag = Math.min(1, (clampedDist - deadzone) / Math.max(1, fullSpeedR - deadzone));
+      this.joyX = (dx / clampedDist) * mag;
+      this.joyY = (dy / clampedDist) * mag;
+      if (this.screen === 'GAME') {
+        this.hud.showFloatingStick(this.dragOriginX, this.dragOriginY, dx, dy);
+      }
+      if (mag > 0.25) this.markHint('moved');
+    };
+
+    this.disposer.listen(this.canvas, 'pointerdown', (e: PointerEvent) => {
+      if (this.prefs.joystickEnabled) return;
+      if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+      if (this.dragPointerId !== null) return;
+      const canMove = this.screen === 'LOBBY' || (this.screen === 'GAME' && this.fsm.phase === 'PLAYING');
+      if (!canMove || this.hasOpenModal()) return;
+      this.audio.unlock();
+      this.dragPointerId = e.pointerId;
+      this.dragOriginX = e.clientX;
+      this.dragOriginY = e.clientY;
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore unsupported capture
+      }
+      if (this.screen === 'GAME') this.hud.showFloatingStick(e.clientX, e.clientY, 0, 0);
+    });
+    this.disposer.listen(this.canvas, 'pointermove', (e: PointerEvent) => {
+      if (this.dragPointerId === null || e.pointerId !== this.dragPointerId) return;
+      if (this.hasOpenModal()) {
+        this.clearFloatingDrag();
+        return;
+      }
+      updateDrag(e.clientX, e.clientY);
+    });
+    const endDrag = (e: PointerEvent) => {
+      if (this.dragPointerId === null || e.pointerId !== this.dragPointerId) return;
+      this.clearFloatingDrag();
+    };
+    this.disposer.listen(this.canvas, 'pointerup', endDrag);
+    this.disposer.listen(this.canvas, 'pointercancel', endDrag);
+    this.disposer.listen(this.canvas, 'lostpointercapture', endDrag);
+  }
+
+  private clearFloatingDrag(): void {
+    if (this.dragPointerId !== null) {
+      this.dragPointerId = null;
+      this.joyX = 0;
+      this.joyY = 0;
+    }
+    this.hud.hideFloatingStick();
+  }
+
+  private hasOpenModal(): boolean {
+    return (
+      this.taskModal.isOpen ||
+      this.minimap.isOpen ||
+      this.consoles.isOpen ||
+      this.menus.isSettingsOpen
+    );
   }
 
   private setupFsmListeners(): void {
     this.fsm.subscribe((next) => {
+      if (next !== 'PLAYING' && next !== 'LOBBY') {
+        this.clearFloatingDrag();
+      }
       if (next === 'LOBBY') {
         this.menus.hideBanner();
         this.menus.hideEjectionCaption();
@@ -1105,6 +1207,11 @@ export class GameController {
       followTarget
     );
 
+    const showFloatingNames =
+      (this.screen === 'LOBBY' || (this.screen === 'GAME' && this.fsm.phase === 'PLAYING')) &&
+      !this.hasOpenModal();
+    this.floatingNames.sync(this.renderer.getFloatingNameLabels(), showFloatingNames);
+
     if (this.minimap.isOpen) this.minimap.draw(this.engine, nowMs);
     if (this.consoles.isOpen) this.consoles.draw(this.engine, this.renderer, nowMs);
 
@@ -1528,12 +1635,11 @@ export class GameController {
   }
 
   private toggleMute(): void {
-    const anyOn = this.prefs.sfxEnabled || this.prefs.musicEnabled;
-    const next = !anyOn;
+    const next = !this.prefs.sfxEnabled;
     this.prefs.sfxEnabled = next;
-    this.prefs.musicEnabled = next;
+    this.prefs.musicEnabled = false;
     savePrefs(this.prefs);
-    this.audio.configure(next, next, this.prefs.hapticsEnabled);
+    this.audio.configure(next, false, this.prefs.hapticsEnabled);
     this.hud.setMuted(!next);
   }
 
@@ -1842,6 +1948,7 @@ export class GameController {
             if (target) {
               disguiseLook = {
                 name: target.name,
+                f4tId: target.f4tId,
                 suitIndex: target.suitIndex,
                 visorTint: target.visorTint,
                 badgeStyle: target.badgeStyle,
@@ -2118,6 +2225,7 @@ export class GameController {
     this.minimap.destroy();
     this.meetingUi.destroy();
     this.hud.destroy();
+    this.floatingNames.destroy();
     this.menus.destroy();
     this.toastEl.remove();
     delete (window as unknown as { __STARCREW_STATE__?: unknown }).__STARCREW_STATE__;

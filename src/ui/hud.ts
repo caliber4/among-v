@@ -57,6 +57,9 @@ export class HudOverlay {
   private radarCtx: CanvasRenderingContext2D;
   private joyZone: HTMLElement;
   private joyKnob: HTMLElement;
+  private floatStick: HTMLElement;
+  private floatKnob: HTMLElement;
+  private joystickEnabled = false;
   private joyActive = false;
   private joyPointerId: number | null = null;
   private joyOriginX = 0;
@@ -76,15 +79,17 @@ export class HudOverlay {
     this.el.innerHTML = `
       <div class="hud-top">
         <div class="task-progress-wrap">
-          <div class="task-progress-label">
-            <span data-task-title>TASKS</span>
-            <div class="task-progress-meta">
-              <span class="task-frac" data-task-frac>0/0</span>
-              <button type="button" class="task-list-toggle" data-toggle-tasks aria-expanded="${!this.tasksCollapsed}">${this.tasksCollapsed ? 'SHOW' : 'HIDE'}</button>
-              <span data-task-pct>0%</span>
+          <div class="task-bar-shell">
+            <div class="task-bar">
+              <div class="task-bar-fill" data-task-fill></div>
+              <span class="task-bar-title" data-task-title>TOTAL TASKS COMPLETED</span>
+              <span class="task-bar-pct" data-task-pct>0%</span>
             </div>
+            <button type="button" class="task-list-toggle" data-toggle-tasks aria-expanded="${!this.tasksCollapsed}">
+              <span>TASKS</span>
+              <em class="task-frac" data-task-frac>0/0</em>
+            </button>
           </div>
-          <div class="task-bar"><div class="task-bar-fill" data-task-fill></div></div>
           <ul class="task-checklist ${this.tasksCollapsed ? 'hidden' : ''}" data-task-list></ul>
         </div>
 
@@ -111,8 +116,12 @@ export class HudOverlay {
       <div class="sabotage-banner hidden" data-sab-banner></div>
       <div class="hint-toast hidden" data-hint></div>
 
+      <div class="float-stick hidden" data-float-stick aria-hidden="true">
+        <div class="float-stick-knob" data-float-knob></div>
+      </div>
+
       <div class="hud-bottom">
-        <div class="joystick-zone" data-joy aria-label="Move joystick">
+        <div class="joystick-zone hidden" data-joy aria-label="Move joystick">
           <div class="joystick-base">
             <div class="joystick-knob" data-joy-knob></div>
           </div>
@@ -192,6 +201,8 @@ export class HudOverlay {
     this.radarCtx = this.radarCanvas.getContext('2d')!;
     this.joyZone = this.el.querySelector('[data-joy]')!;
     this.joyKnob = this.el.querySelector('[data-joy-knob]')!;
+    this.floatStick = this.el.querySelector('[data-float-stick]')!;
+    this.floatKnob = this.el.querySelector('[data-float-knob]')!;
 
     this.bind();
   }
@@ -260,8 +271,9 @@ export class HudOverlay {
       this.tasksCollapsed = !this.tasksCollapsed;
       this.taskListEl.classList.toggle('hidden', this.tasksCollapsed);
       listToggle.setAttribute('aria-expanded', String(!this.tasksCollapsed));
-      listToggle.textContent = this.tasksCollapsed ? 'SHOW' : 'HIDE';
+      listToggle.classList.toggle('is-open', !this.tasksCollapsed);
     });
+    listToggle.classList.toggle('is-open', !this.tasksCollapsed);
 
     this.joyZone.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -288,10 +300,30 @@ export class HudOverlay {
     this.joyZone.addEventListener('lostpointercapture', endJoy);
   }
 
+  setJoystickEnabled(enabled: boolean): void {
+    this.joystickEnabled = enabled;
+    this.joyZone.classList.toggle('hidden', !enabled);
+    if (!enabled) this.resetJoystick();
+    if (enabled) this.hideFloatingStick();
+  }
+
+  showFloatingStick(originX: number, originY: number, dx: number, dy: number): void {
+    this.floatStick.style.left = `${originX}px`;
+    this.floatStick.style.top = `${originY}px`;
+    this.floatKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+    this.floatStick.classList.remove('hidden');
+  }
+
+  hideFloatingStick(): void {
+    this.floatStick.classList.add('hidden');
+    this.floatKnob.style.transform = 'translate(0px, 0px)';
+  }
+
   resetJoystick(): void {
     this.joyPointerId = null;
     this.joyActive = false;
     this.joyKnob.style.transform = 'translate(0px, 0px)';
+    this.hideFloatingStick();
     this.cb.onJoystick(0, 0);
   }
 
@@ -317,7 +349,7 @@ export class HudOverlay {
         const toggle = this.el.querySelector('[data-toggle-tasks]') as HTMLButtonElement | null;
         if (toggle) {
           toggle.setAttribute('aria-expanded', 'false');
-          toggle.textContent = 'SHOW';
+          toggle.classList.remove('is-open');
         }
       }
     }
@@ -383,7 +415,7 @@ export class HudOverlay {
             : `${local.tasks.filter((t) => t.completed).length}/${local.tasks.length}`;
       }
     }
-    this.taskTitleEl.textContent = isImp ? 'CREW PROGRESS' : 'TASKS';
+    this.taskTitleEl.textContent = isImp ? 'CREW TASK PROGRESS' : 'TOTAL TASKS COMPLETED';
     const isMedic = local.subRole === 'MEDIC';
     const isEng = local.subRole === 'ENGINEER';
     const isNoise = local.subRole === 'NOISEMAKER';
@@ -549,13 +581,20 @@ export class HudOverlay {
         const canElim = Boolean(avail.eliminateTarget);
         this.btnElim.disabled = !canElim;
         this.btnElim.classList.toggle('is-ready', canElim);
-        this.elimCdEl.textContent = local.eliminateCooldown > 0.1 ? String(Math.ceil(local.eliminateCooldown)) : '';
+        const elimCd = Math.max(0, local.eliminateCooldown);
+        const elimPct = engine.settings.eliminateCooldown > 0
+          ? Math.min(100, (elimCd / engine.settings.eliminateCooldown) * 100)
+          : 0;
+        this.btnElim.style.setProperty('--cd-pct', `${elimPct.toFixed(1)}%`);
+        this.elimCdEl.textContent = elimCd > 0.1 ? String(Math.ceil(elimCd)) : '';
       }
 
       this.btnSab.disabled = !avail.canSabotage;
       this.btnSab.classList.toggle('is-ready', avail.canSabotage);
       if (!avail.canSabotage) this.sabMenu.classList.add('hidden');
       const nextCd = Math.min(avail.sabotageCooldown, avail.doorCooldown);
+      const sabPct = Math.min(100, Math.max(0, nextCd / 18) * 100);
+      this.btnSab.style.setProperty('--cd-pct', `${(!avail.canSabotage ? sabPct : 0).toFixed(1)}%`);
       this.sabCdEl.textContent = !avail.canSabotage && nextCd > 0.1 ? String(Math.ceil(nextCd)) : '';
 
       const lightsBtn = this.sabMenu.querySelector('[data-sab-kind="lights"]') as HTMLButtonElement | null;
@@ -622,7 +661,11 @@ export class HudOverlay {
     const isTouch = typeof window !== 'undefined' && (window.innerWidth <= 760 || window.matchMedia('(pointer: coarse)').matches);
     let hintText = '';
     if (!hints.moved && elapsed > 400) {
-      hintText = isTouch ? 'Drag the bottom-left joystick to move' : 'Move with WASD or Arrow keys';
+      hintText = isTouch
+        ? this.joystickEnabled
+          ? 'Drag the bottom-left joystick to move'
+          : 'Touch and drag anywhere to move'
+        : 'Move with WASD or Arrow keys';
     } else if (avail.reportTarget && local.alive) {
       hintText = isTouch ? 'Tap REPORT to call a meeting' : 'Tap REPORT (R) to call a meeting';
     } else if (!hints.interacted && local.role === 'IMPOSTOR' && local.alive && avail.eliminateTarget) {
@@ -650,13 +693,28 @@ export class HudOverlay {
     const sx = w / WORLD_W;
     const sy = h / WORLD_H;
 
-    ctx.fillStyle = '#09111e';
+    ctx.fillStyle = '#0f1620';
     ctx.fillRect(0, 0, w, h);
 
-    ctx.fillStyle = '#243449';
+    // Subtle tactical blueprint grid
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+    ctx.lineWidth = 1;
+    for (let gx = 16; gx < w; gx += 16) {
+      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+    }
+    for (let gy = 16; gy < h; gy += 16) {
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+    }
+
+    ctx.fillStyle = '#334659';
     for (const c of CORRIDORS) ctx.fillRect(c.x * sx, c.y * sy, c.w * sx, c.h * sy);
-    ctx.fillStyle = '#334863';
-    for (const rm of ROOMS) ctx.fillRect(rm.rect.x * sx, rm.rect.y * sy, rm.rect.w * sx, rm.rect.h * sy);
+    ctx.fillStyle = '#47617a';
+    ctx.strokeStyle = '#0a0e14';
+    ctx.lineWidth = 1.4;
+    for (const rm of ROOMS) {
+      ctx.fillRect(rm.rect.x * sx, rm.rect.y * sy, rm.rect.w * sx, rm.rect.h * sy);
+      ctx.strokeRect(rm.rect.x * sx, rm.rect.y * sy, rm.rect.w * sx, rm.rect.h * sy);
+    }
 
     ctx.fillStyle = '#ef4444';
     ctx.beginPath();
