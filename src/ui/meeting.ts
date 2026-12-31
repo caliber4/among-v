@@ -31,7 +31,7 @@ export class MeetingOverlay {
   private hostSkipBtn: HTMLButtonElement;
   private cb: MeetingCallbacks;
   private selectedId: string | null = null;
-  private lastMsgCount = 0;
+  private lastMsgKey = '';
   private lastGridKey = '';
   private quickGhostMode: boolean | null = null;
 
@@ -167,7 +167,7 @@ export class MeetingOverlay {
     this.el.classList.toggle('hidden', !visible);
     if (!visible) {
       this.selectedId = null;
-      this.lastMsgCount = 0;
+      this.lastMsgKey = '';
       this.lastGridKey = '';
       this.skipTallyEl.innerHTML = '';
       this.quickPanel.classList.add('hidden');
@@ -313,10 +313,11 @@ export class MeetingOverlay {
       }
     }
 
-    if (visibleMsgs.length !== this.lastMsgCount) {
+    const msgKey = `${visibleMsgs.length}:${visibleMsgs[visibleMsgs.length - 1]?.id ?? ''}:${visibleMsgs[0]?.id ?? ''}`;
+    if (msgKey !== this.lastMsgKey) {
       const wasNearBottom =
         this.chatListEl.scrollHeight - this.chatListEl.scrollTop - this.chatListEl.clientHeight < 64;
-      this.lastMsgCount = visibleMsgs.length;
+      this.lastMsgKey = msgKey;
       this.chatListEl.innerHTML = visibleMsgs
         .map((m) => {
           if (m.system) {
@@ -325,7 +326,7 @@ export class MeetingOverlay {
           const suit = SUIT_PALETTES[m.suitIndex] ?? SUIT_PALETTES[0];
           const isMe = m.senderId === local?.id;
           const nameHtml = m.senderF4tId
-            ? profileIframeHtml('name', m.senderF4tId, { width: '96px', height: '15px', fontSize: '11px', color: isMe ? '#fde047' : '#e2e8f0' })
+            ? profileIframeHtml('name', m.senderF4tId, { width: '96px', height: '15px', fontSize: '11px', color: isMe ? '#9a3412' : '#0f172a' })
             : escapeHtml(m.senderName);
           return `
             <div class="chat-msg ${isMe ? 'is-me' : ''} ${m.channel === 'ghost' ? 'is-ghost' : ''}">

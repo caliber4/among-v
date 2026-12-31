@@ -1217,6 +1217,7 @@ input:focus-visible,
   gap: 12px;
   min-height: 0;
   flex: 1;
+  overflow-y: auto;
 }
 
 .meeting-left {
@@ -1510,6 +1511,7 @@ input:focus-visible,
 .chat-form {
   display: flex;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .chat-input {
@@ -1923,7 +1925,7 @@ input:focus-visible,
   .radar-card { display: none; }
   .meeting-body { grid-template-columns: 1fr; }
   .vote-grid { grid-template-columns: 1fr; max-height: 190px; }
-  .meeting-chat { max-height: 180px; }
+  .meeting-chat { min-height: 150px; max-height: 210px; }
   .act-btn { width: 62px; height: 62px; font-size: 8.5px; letter-spacing: 0.02em; gap: 1px; }
   .act-btn svg { width: 21px; height: 21px; }
   .joystick-zone { width: 96px; height: 96px; flex-shrink: 0; }

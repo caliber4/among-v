@@ -691,7 +691,7 @@ export class GameController {
         this.setScreen('LOBBY');
         this.fsm.transition('LOBBY', { force: true });
       }
-      this.menus.renderLobby(this.prefs, this.engine.players, snap.code, this.onlineIsHost, this.net.pingMs, this.lobbyMessages);
+      this.renderCurrentLobby();
     } else {
       if (this.screen !== 'GAME') this.setScreen('GAME');
       if (this.fsm.phase !== snap.phase) {
@@ -1498,13 +1498,28 @@ export class GameController {
           };
         }),
         bodies: this.engine.bodies,
-        noiseAlert: this.engine.noiseAlert,
-        sabotage: this.engine.sabotage,
+        noiseAlert: this.engine.noiseAlert
+          ? { ...this.engine.noiseAlert, until: Date.now() + Math.max(0, this.engine.noiseAlert.until - performance.now()) }
+          : null,
+        sabotage: this.engine.sabotage
+          ? {
+              ...this.engine.sabotage,
+              deadline:
+                this.engine.sabotage.deadline !== null
+                  ? Date.now() + Math.max(0, this.engine.sabotage.deadline - performance.now())
+                  : null,
+            }
+          : null,
         sabotageCooldown: this.engine.sabotageCooldown,
         doorCooldown: this.engine.doorCooldown,
         tasksDone: this.engine.getTaskProgress().done,
         tasksTotal: this.engine.getTaskProgress().total,
-        meeting: this.engine.meeting,
+        meeting: this.engine.meeting
+          ? {
+              ...this.engine.meeting,
+              phaseEndsAt: Date.now() + Math.max(0, this.engine.meeting.phaseEndsAt - performance.now()),
+            }
+          : null,
         ejection: this.engine.ejection,
         result: this.engine.result,
         lobbyMessages: this.lobbyMessages,
@@ -1564,6 +1579,13 @@ export class GameController {
           if (this.engine.allAliveHaveVoted()) this.enterVoteReveal();
         } else if (act === 'chat' && typeof msg.text === 'string') {
           this.engine.addChatMessage(sender, msg.text, msg.iconId as QuickIconId | undefined);
+          this.meetingUi.update(
+            this.engine,
+            this.fsm.phase === 'VOTING',
+            this.fsm.phase === 'VOTE_REVEAL',
+            this.prefs.hintsSeen,
+            this.isCurrentHost()
+          );
         }
         this.broadcastF4TSnapshot();
       }
@@ -1586,7 +1608,6 @@ export class GameController {
       const snap = msg.snap as NetRoomSnapshot;
       if (snap.lobbyMessages) this.lobbyMessages = snap.lobbyMessages;
       this.applyServerSnapshot(snap);
-      if (snap.phase === 'LOBBY') this.renderCurrentLobby();
     }
   }
 
