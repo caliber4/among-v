@@ -1,5 +1,5 @@
 // Lightweight offline-first Service Worker for Among V PWA builds.
-const CACHE_NAME = 'among-v-cache-v3';
+const CACHE_NAME = 'among-v-cache-v4';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -52,11 +52,13 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(req, copy));
+          if (res.ok && !url.search) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, copy));
+          }
           return res;
         })
-        .catch(() => caches.match('./index.html'))
+        .catch(() => caches.match('./index.html').then((m) => m || new Response('Offline', { status: 503, statusText: 'Offline' })))
     );
     return;
   }
@@ -64,13 +66,15 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
-      return fetch(req).then((res) => {
-        if (res.ok && res.type === 'basic') {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(req, copy));
-        }
-        return res;
-      });
+      return fetch(req)
+        .then((res) => {
+          if (res.ok && res.type === 'basic') {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((m) => m || new Response('', { status: 503, statusText: 'Offline' })));
     })
   );
 });

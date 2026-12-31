@@ -40,6 +40,14 @@ import {
   isPointWalkable,
 } from './mapData';
 import { EffectsPool } from '../core/pools';
+import { hasLineOfSight } from './lighting';
+
+function getSuitPalette(suitIndex: number) {
+  const idx = Number.isFinite(suitIndex)
+    ? Math.max(0, Math.min(SUIT_PALETTES.length - 1, Math.floor(suitIndex)))
+    : 0;
+  return SUIT_PALETTES[idx];
+}
 
 const BOT_NAMES = [
   'Nova',
@@ -106,6 +114,7 @@ export class GameEngine {
   readonly effects: EffectsPool;
   private callbacks: EngineCallbacks;
   private msgCounter = 0;
+  private lastTickPerfMs = 0;
 
   constructor(settings: GameSettings, effects: EffectsPool, callbacks: EngineCallbacks = {}) {
     this.settings = { ...settings };
@@ -166,10 +175,20 @@ export class GameEngine {
     const count = Math.max(4, Math.min(10, Math.round(settings.playerCount)));
     this.players = [];
     this.bodies = [];
+    this.noiseAlert = null;
+    this.camWatchingCount = 0;
+    this.meetingTaskRatio = 0;
     this.sabotage = null;
+    this.sabotageCooldown = 0;
+    this.doorCooldown = 0;
     this.meeting = null;
     this.ejection = null;
     this.result = null;
+    this.meetingCooldown = 0;
+    this.screenShake = 0;
+    this.hitStopTimer = 0;
+    this.chromaticTimer = 0;
+    this.lastTickPerfMs = 0;
     this.ventAnims.clear();
     this.initDoors();
     this.effects.clear();
@@ -210,6 +229,7 @@ export class GameEngine {
       morphCooldown: 0,
       morphTimer: 0,
       disguisePlayerId: null,
+      disguiseLook: null,
       emergenciesLeft: settings.emergencyMeetings,
       medicScanUsed: false,
       tasks: [],
@@ -265,6 +285,7 @@ export class GameEngine {
         morphCooldown: 0,
         morphTimer: 0,
         disguisePlayerId: null,
+        disguiseLook: null,
         emergenciesLeft: settings.emergencyMeetings,
         medicScanUsed: false,
         tasks: [],
@@ -295,8 +316,10 @@ export class GameEngine {
     this.ejection = null;
     this.result = null;
     this.meetingCooldown = 10;
+    this.screenShake = 0;
     this.hitStopTimer = 0;
     this.chromaticTimer = 0;
+    this.lastTickPerfMs = 0;
     this.ventAnims.clear();
     this.initDoors();
     this.matchStartTime = performance.now();
@@ -350,8 +373,8 @@ export class GameEngine {
       p.ventCooldown = 0;
       p.morphCooldown = 12;
       p.morphTimer = 0;
-      p.morphCooldown = Math.max(p.morphCooldown, 12);
       p.disguisePlayerId = null;
+      p.disguiseLook = null;
       p.emergenciesLeft = this.settings.emergencyMeetings;
       p.medicScanUsed = false;
       p.flashTimer = 0;
@@ -406,15 +429,20 @@ export class GameEngine {
       p.morphTimer = 0;
       p.morphCooldown = Math.max(p.morphCooldown, 12);
       p.disguisePlayerId = null;
+      p.disguiseLook = null;
       p.eliminateCooldown = Math.max(8, this.settings.eliminateCooldown);
       p.ventCooldown = Math.min(p.ventCooldown, 6);
       p.facingX = sp.x <= EMERGENCY_POS.x ? 1 : -1;
       p.facingY = 0;
+      p.flashTimer = 0;
+      p.visualTaskTimer = 0;
       p.lungeTimer = 0;
     });
     this.bodies = [];
+    this.lastTickPerfMs = 0;
     for (const d of this.doors) {
       d.closed = false;
+      d.progress = 0;
       d.closesAt = 0;
     }
     this.meetingCooldown = 12;
@@ -466,7 +494,7 @@ export class GameEngine {
         player.trailTimer -= dt;
         if (player.trailTimer <= 0) {
           player.trailTimer = 0.09;
-          this.effects.spawnGhostTrail(player.x, player.y, SUIT_PALETTES[player.suitIndex].highlight);
+          this.effects.spawnGhostTrail(player.x, player.y, getSuitPalette(player.suitIndex).highlight);
         }
       }
     } else {
@@ -499,6 +527,28 @@ export class GameEngine {
   }
 
   tickPlaying(dt: number): MatchResult | null {
+    if (this.result) return this.result;
+
+    const now = performance.now();
+    if (this.lastTickPerfMs > 0) {
+      const gap = now - this.lastTickPerfMs;
+      if (gap > 250) {
+        const shift = Math.max(0, gap - dt * 1000);
+        for (const d of this.doors) {
+          if (d.closed && d.closesAt > this.lastTickPerfMs) {
+            d.closesAt += shift;
+          }
+        }
+        if (this.noiseAlert && this.noiseAlert.until > this.lastTickPerfMs) {
+          this.noiseAlert.until += shift;
+        }
+        if (this.sabotage && this.sabotage.deadline !== null && this.sabotage.deadline > this.lastTickPerfMs) {
+          this.sabotage.deadline += shift;
+        }
+      }
+    }
+    this.lastTickPerfMs = now;
+
     // Brief hit-stop freeze frame on eliminations for punchy feel
     if (this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
@@ -515,7 +565,6 @@ export class GameEngine {
     if (this.sabotageCooldown > 0) this.sabotageCooldown = Math.max(0, this.sabotageCooldown - dt);
     if (this.doorCooldown > 0) this.doorCooldown = Math.max(0, this.doorCooldown - dt);
 
-    const now = performance.now();
     for (const d of this.doors) {
       if (d.closed && now >= d.closesAt) {
         d.closed = false;
@@ -546,6 +595,7 @@ export class GameEngine {
         p.morphTimer = Math.max(0, p.morphTimer - dt);
         if (p.morphTimer <= 0) {
           p.disguisePlayerId = null;
+          p.disguiseLook = null;
           p.morphCooldown = SHAPESHIFT_COOLDOWN;
           this.effects.spawnSteam(p.x, p.y, 7);
         }
@@ -614,7 +664,7 @@ export class GameEngine {
     let bestBodyDist = REPORT_RADIUS;
     for (const b of this.bodies) {
       const d = Math.hypot(b.x - player.x, b.y - player.y);
-      if (d < bestBodyDist) {
+      if (d < bestBodyDist && hasLineOfSight(player.x, player.y, b.x, b.y, this.doors)) {
         bestBodyDist = d;
         bestBody = b;
       }
@@ -704,9 +754,9 @@ export class GameEngine {
       if (!player.inVentId && player.eliminateCooldown <= 0) {
         let bestD = tagRadius;
         for (const other of this.players) {
-          if (other.id === player.id || !other.alive || other.role === 'IMPOSTOR') continue;
+          if (other.id === player.id || !other.alive || other.role === 'IMPOSTOR' || other.inVentId !== null) continue;
           const d = Math.hypot(other.x - player.x, other.y - player.y);
-          if (d < bestD) {
+          if (d < bestD && hasLineOfSight(player.x, player.y, other.x, other.y, this.doors)) {
             bestD = d;
             eliminateTarget = other;
           }
@@ -747,16 +797,19 @@ export class GameEngine {
 
   tryEliminate(killer: Player, victim: Player): boolean {
     if (!killer.alive || killer.role !== 'IMPOSTOR' || killer.inVentId) return false;
-    if (!victim.alive || victim.role === 'IMPOSTOR') return false;
+    if (!victim.alive || victim.role === 'IMPOSTOR' || victim.inVentId !== null) return false;
     if (killer.eliminateCooldown > 0) return false;
     const dist = Math.hypot(killer.x - victim.x, killer.y - victim.y);
     if (dist > this.getTagRadius() + 20) return false;
+    if (!hasLineOfSight(killer.x, killer.y, victim.x, victim.y, this.doors)) return false;
 
     const dx = victim.x - killer.x;
     const dy = victim.y - killer.y;
     const d = Math.max(1, Math.hypot(dx, dy));
 
     victim.alive = false;
+    victim.inVentId = null;
+    victim.ventStayTimer = 0;
     victim.vx = 0;
     victim.vy = 0;
     killer.lungeTimer = 0.24;
@@ -806,8 +859,9 @@ export class GameEngine {
       this.callbacks.onNoisemaker?.(alert);
     }
 
-    this.effects.spawnShockwave(victim.x, victim.y, SUIT_PALETTES[victim.suitIndex].body);
-    this.effects.spawnBurst(victim.x, victim.y, SUIT_PALETTES[victim.suitIndex].body, 20, 175);
+    const victimColor = getSuitPalette(victim.suitIndex).body;
+    this.effects.spawnShockwave(victim.x, victim.y, victimColor);
+    this.effects.spawnBurst(victim.x, victim.y, victimColor, 20, 175);
     this.effects.spawnCallout(victim.x, victim.y - 28, isNoise ? 'ALERT!' : 'DOWN', '#ef4444');
     this.callbacks.onEliminate?.(killer, victim);
     return true;
@@ -817,6 +871,7 @@ export class GameEngine {
     if (!player.alive || player.role !== 'IMPOSTOR' || player.subRole !== 'SHAPESHIFTER') return false;
     if (!targetId) {
       player.disguisePlayerId = null;
+      player.disguiseLook = null;
       player.morphTimer = 0;
       player.morphCooldown = SHAPESHIFT_COOLDOWN;
       this.effects.spawnSteam(player.x, player.y, 8);
@@ -827,7 +882,7 @@ export class GameEngine {
     if (!target) return false;
     player.disguisePlayerId = target.id;
     player.morphTimer = SHAPESHIFT_DURATION;
-    this.effects.spawnBurst(player.x, player.y, SUIT_PALETTES[target.suitIndex].body, 14, 120);
+    this.effects.spawnBurst(player.x, player.y, getSuitPalette(target.suitIndex).body, 14, 120);
     this.callbacks.onMorph?.(player);
     return true;
   }
@@ -887,32 +942,41 @@ export class GameEngine {
   fixSabotageNode(node: 'A' | 'B' = 'A'): void {
     if (!this.sabotage) return;
     if (node === 'A') {
+      if (this.sabotage.fixedA) return;
       this.sabotage.fixedA = true;
       this.effects.spawnBurst(this.sabotage.fixX, this.sabotage.fixY, '#14b8a6', 14, 120);
       this.effects.spawnCallout(this.sabotage.fixX, this.sabotage.fixY - 34, 'LOCK A OK', '#5eead4');
     } else if (this.sabotage.fixBX !== undefined && this.sabotage.fixBY !== undefined) {
+      if (this.sabotage.fixedB) return;
       this.sabotage.fixedB = true;
       this.effects.spawnBurst(this.sabotage.fixBX, this.sabotage.fixBY, '#14b8a6', 14, 120);
       this.effects.spawnCallout(this.sabotage.fixBX, this.sabotage.fixBY - 34, 'LOCK B OK', '#5eead4');
+    } else {
+      return;
     }
 
     if (this.sabotage.fixedA && this.sabotage.fixedB) {
-      const id = this.sabotage.id;
-      const fx = this.sabotage.fixX;
-      const fy = this.sabotage.fixY;
-      this.sabotage = null;
-      this.sabotageCooldown = 22;
-      this.effects.spawnShockwave(fx, fy, '#22c55e');
-      this.effects.spawnCallout(fx, fy - 42, 'RESTORED', '#4ade80');
-      this.callbacks.onSabotageFixed?.(id);
+      this.completeSabotageRestore();
     }
+  }
+
+  private completeSabotageRestore(): void {
+    if (!this.sabotage) return;
+    const id = this.sabotage.id;
+    const fx = this.sabotage.fixX;
+    const fy = this.sabotage.fixY;
+    this.sabotage = null;
+    this.sabotageCooldown = 22;
+    this.effects.spawnShockwave(fx, fy, '#22c55e');
+    this.effects.spawnCallout(fx, fy - 42, 'RESTORED', '#4ade80');
+    this.callbacks.onSabotageFixed?.(id);
   }
 
   fixSabotage(): void {
     if (!this.sabotage) return;
     this.sabotage.fixedA = true;
     this.sabotage.fixedB = true;
-    this.fixSabotageNode('A');
+    this.completeSabotageRestore();
   }
 
   toggleVent(player: Player, ventId: string): boolean {
@@ -935,6 +999,8 @@ export class GameEngine {
 
     if (!player.inVentId) {
       if (isEng && !isImp && player.ventCooldown > 0) return false;
+      if (Math.hypot(vent.x - player.x, vent.y - player.y) > 96) return false;
+      if (!hasLineOfSight(player.x, player.y, vent.x, vent.y, this.doors)) return false;
       player.inVentId = ventId;
       player.ventStayTimer = isEng && !isImp ? ENGINEER_MAX_VENT_SEC : 999;
       player.x = vent.x;
@@ -951,6 +1017,7 @@ export class GameEngine {
 
   travelVent(player: Player, targetVentId: string): boolean {
     if (!player.alive || !player.inVentId) return false;
+    if (player.role !== 'IMPOSTOR' && player.subRole !== 'ENGINEER') return false;
     const cur = getVentById(player.inVentId);
     const target = getVentById(targetVentId);
     if (!cur || !target || !cur.linksTo.includes(targetVentId)) return false;
@@ -1004,6 +1071,7 @@ export class GameEngine {
     this.meetingTaskRatio = this.getTaskProgress().ratio;
 
     this.noiseAlert = null;
+    this.lastTickPerfMs = 0;
 
     for (const p of this.players) {
       p.vx = 0;
@@ -1014,14 +1082,19 @@ export class GameEngine {
         p.morphCooldown = Math.max(p.morphCooldown, SHAPESHIFT_COOLDOWN);
       }
       p.disguisePlayerId = null;
+      p.disguiseLook = null;
       p.morphTimer = 0;
+      p.flashTimer = 0;
+      p.visualTaskTimer = 0;
     }
 
     if (this.sabotage?.id === 'reactor') {
       this.sabotage = null;
+      this.sabotageCooldown = Math.max(this.sabotageCooldown, 12);
     }
     for (const d of this.doors) {
       d.closed = false;
+      d.progress = 0;
       d.closesAt = 0;
     }
 
@@ -1133,7 +1206,7 @@ export class GameEngine {
       return this.ejection;
     }
 
-    const target = this.players.find((p) => p.id === topKey);
+    const target = this.players.find((p) => p.id === topKey && p.alive);
     if (!target) {
       this.ejection = {
         ejectedId: null,
@@ -1166,6 +1239,7 @@ export class GameEngine {
   }
 
   checkWinCondition(): MatchResult | null {
+    if (this.result) return this.result;
     const aliveCrew = this.players.filter((p) => p.alive && p.role === 'CREW').length;
     const aliveImp = this.players.filter((p) => p.alive && p.role === 'IMPOSTOR').length;
     const tasks = this.getTaskProgress();

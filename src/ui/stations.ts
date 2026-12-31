@@ -17,6 +17,7 @@ export class StationConsolesOverlay {
   private camLabel: HTMLElement;
   private mode: 'security' | 'admin' | null = null;
   private camIdx = 0;
+  private commsDown = false;
   private onClose: () => void;
   private onSwitchCam: () => void;
 
@@ -79,7 +80,7 @@ export class StationConsolesOverlay {
       b.addEventListener('click', () => {
         this.camIdx = Number((b as HTMLElement).dataset.camIdx);
         this.syncCamPills();
-        this.onSwitchCam();
+        if (!this.commsDown) this.onSwitchCam();
       });
     });
   }
@@ -88,7 +89,7 @@ export class StationConsolesOverlay {
     if (this.mode !== 'security') return;
     this.camIdx = (this.camIdx + delta + CAMERAS.length) % CAMERAS.length;
     this.syncCamPills();
-    this.onSwitchCam();
+    if (!this.commsDown) this.onSwitchCam();
   }
 
   private syncCamPills(): void {
@@ -103,6 +104,9 @@ export class StationConsolesOverlay {
   }
 
   open(kind: 'security' | 'admin'): void {
+    if (this.mode === 'security' && kind !== 'security') {
+      this.onClose();
+    }
     this.mode = kind;
     this.titleEl.textContent = kind === 'security' ? 'SECURITY CAMERAS' : 'ADMIN SENSOR TABLE';
     this.camWrap.classList.toggle('hidden', kind !== 'security');
@@ -120,6 +124,7 @@ export class StationConsolesOverlay {
   draw(engine: GameEngine, renderer: GameRenderer, nowMs: number): void {
     if (!this.mode) return;
     const commsDown = engine.sabotage?.id === 'comms';
+    this.commsDown = commsDown;
     if (this.mode === 'security') {
       if (commsDown) {
         const ctx = this.camCanvas.getContext('2d');
@@ -188,13 +193,21 @@ export class StationConsolesOverlay {
       ctx.fillText(rm.name, (rm.rect.x + rm.rect.w / 2) * sx, (rm.rect.y + 28) * sy + 4);
 
       if (count > 0) {
-        // Anonymous occupancy pips + numeric count badge for colorblind clarity
-        const startX = (rm.rect.x + rm.rect.w / 2) * sx - ((count - 1) * 18) / 2;
-        const py = (rm.rect.y + rm.rect.h / 2) * sy + 6;
+        // Anonymous occupancy pips wrapped to 2 rows when crowded, clamped inside room width
+        const rows = count > 6 ? 2 : 1;
+        const cols = Math.ceil(count / rows);
+        const maxW = Math.max(24, rm.rect.w * sx - 28);
+        const spacing = cols > 1 ? Math.min(18, maxW / (cols - 1)) : 0;
+        const centerX = (rm.rect.x + rm.rect.w / 2) * sx;
+        const baseY = (rm.rect.y + rm.rect.h / 2) * sy + (rows === 2 ? -2 : 6);
         for (let i = 0; i < count; i++) {
+          const r = Math.floor(i / cols);
+          const c = i % cols;
+          const rowCount = r === rows - 1 ? count - r * cols : cols;
+          const rowStartX = centerX - ((rowCount - 1) * spacing) / 2;
           ctx.fillStyle = '#22c55e';
           ctx.beginPath();
-          ctx.arc(startX + i * 18, py, 6.5, 0, Math.PI * 2);
+          ctx.arc(rowStartX + c * spacing, baseY + r * 15, 6.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = '#052e16';
           ctx.lineWidth = 2;
@@ -202,7 +215,7 @@ export class StationConsolesOverlay {
         }
         ctx.fillStyle = '#86efac';
         ctx.font = '900 12px ui-rounded, system-ui, sans-serif';
-        ctx.fillText(`x${count}`, (rm.rect.x + rm.rect.w / 2) * sx, py + 22);
+        ctx.fillText(`x${count}`, centerX, baseY + (rows - 1) * 15 + 22);
       }
     }
   }

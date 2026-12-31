@@ -11,6 +11,11 @@
       "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml"
+    },
+    {
+      "src": "./icon.png",
+      "sizes": "48x48",
+      "type": "image/png"
     }
   ]
 }

@@ -74,6 +74,7 @@ export class GameRenderer {
   private dustMotes: DustMote[] = [];
   private worldOffset = 0;
   private lastRenderSec = 0;
+  private activeTaskStationIds = new Set<string>();
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -130,8 +131,8 @@ export class GameRenderer {
     this.height = Math.max(240, h);
     this.canvas.width = Math.round(this.width * this.dpr);
     this.canvas.height = Math.round(this.height * this.dpr);
-    this.shadowCanvas.width = Math.round(this.width);
-    this.shadowCanvas.height = Math.round(this.height);
+    this.shadowCanvas.width = Math.round(this.width * this.dpr);
+    this.shadowCanvas.height = Math.round(this.height * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
 
@@ -170,8 +171,9 @@ export class GameRenderer {
     if (camTarget) {
       const targetX = camTarget.x + camTarget.vx * 0.08;
       const targetY = camTarget.y + camTarget.vy * 0.08;
-      this.camX += (targetX - this.camX) * 0.14;
-      this.camY += (targetY - this.camY) * 0.14;
+      const lerpAlpha = 1 - Math.exp(-9 * frameDt);
+      this.camX += (targetX - this.camX) * lerpAlpha;
+      this.camY += (targetY - this.camY) * lerpAlpha;
     }
 
     const zoom = this.computeZoom();
@@ -195,14 +197,33 @@ export class GameRenderer {
     // Floors & room-specific plating
     this.drawFloors(ctx, t);
 
+    const useFog = screen === 'GAME' && phase === 'PLAYING' && Boolean(local && local.alive);
+    const baseVision =
+      engine.sabotage?.id === 'lights' && local?.role === 'CREW'
+        ? 195 * engine.settings.visionMultiplier
+        : 430 * engine.settings.visionMultiplier;
+    const isVisible =
+      useFog && local
+        ? (x: number, y: number, pad = 20): boolean => {
+            const d = Math.hypot(x - local.x, y - local.y);
+            return d <= baseVision + pad && hasLineOfSight(local.x, local.y, x, y, engine.doors);
+          }
+        : undefined;
+
     // Animated airlock doors
     this.drawDoors(ctx, engine, t);
 
     // Vents with animated sliding hatches
-    this.drawVents(ctx, engine, local?.role === 'IMPOSTOR' || local?.subRole === 'ENGINEER', avail.ventTarget?.id ?? null);
+    this.drawVents(
+      ctx,
+      engine,
+      local?.role === 'IMPOSTOR' || local?.subRole === 'ENGINEER',
+      avail.ventTarget?.id ?? null,
+      isVisible
+    );
 
     // Footprints from object pool
-    this.drawFootprints(ctx, engine);
+    this.drawFootprints(ctx, engine, isVisible);
 
     // Consoles (Security / Admin)
     this.drawConsoles(ctx, avail, t);
@@ -233,28 +254,16 @@ export class GameRenderer {
       drawList.push({ y: p.y + p.h, draw: () => this.drawProp(ctx, p, t, local, engine.players) });
     }
 
-    const useFog = screen === 'GAME' && phase === 'PLAYING' && Boolean(local && local.alive);
-    const baseVision =
-      engine.sabotage?.id === 'lights' && local?.role === 'CREW'
-        ? 195 * engine.settings.visionMultiplier
-        : 430 * engine.settings.visionMultiplier;
-
     for (const body of engine.bodies) {
-      if (useFog && local) {
-        const d = Math.hypot(body.x - local.x, body.y - local.y);
-        if (d > baseVision + 30 || !hasLineOfSight(local.x, local.y, body.x, body.y, engine.doors)) continue;
-      }
+      if (isVisible && !isVisible(body.x, body.y, 30)) continue;
       const isHighlight = avail.reportTarget?.id === body.id;
-      drawList.push({ y: body.y + 12, draw: () => this.drawDownedBody(ctx, body, isHighlight, t) });
+      drawList.push({ y: body.y + 12, draw: () => this.drawDownedBody(ctx, body, isHighlight, t, nowMs) });
     }
 
     for (const p of engine.players) {
       if (!p.alive && !(local && !local.alive)) continue;
       if (p.inVentId && p.id !== local?.id) continue;
-      if (useFog && local && p.id !== local.id) {
-        const d = Math.hypot(p.x - local.x, p.y - local.y);
-        if (d > baseVision + 20 || !hasLineOfSight(local.x, local.y, p.x, p.y, engine.doors)) continue;
-      }
+      if (isVisible && local && p.id !== local.id && !isVisible(p.x, p.y, 20)) continue;
       const isTarget = avail.eliminateTarget?.id === p.id;
       const disguiseTarget = p.disguisePlayerId
         ? engine.players.find((o) => o.id === p.disguisePlayerId)
@@ -275,7 +284,7 @@ export class GameRenderer {
     this.drawDustMotes(ctx, t);
 
     // Pooled particles & callouts
-    this.drawParticles(ctx, engine);
+    this.drawParticles(ctx, engine, isVisible);
 
     // Floor labels
     this.drawRoomLabels(ctx);
@@ -284,7 +293,16 @@ export class GameRenderer {
 
     // Dynamic fog-of-war (bypassed for ghosts!)
     if (useFog && local) {
-      this.drawFogOfWar(local.x, local.y, baseVision, zoom, engine.sabotage?.id === 'lights', engine.doors);
+      this.drawFogOfWar(
+        local.x,
+        local.y,
+        baseVision,
+        zoom,
+        engine.sabotage?.id === 'lights',
+        engine.doors,
+        shakeX,
+        shakeY
+      );
     }
 
     // Subtle ghost atmospheric tint when player is a ghost
@@ -343,12 +361,19 @@ export class GameRenderer {
   }
 
   /** Renders a live cropped security camera feed into an external canvas. */
-  renderCameraFeed(targetCanvas: HTMLCanvasElement, cam: CameraDef, engine: GameEngine, nowMs: number): void {
+  renderCameraFeed(
+    targetCanvas: HTMLCanvasElement,
+    cam: CameraDef,
+    engine: GameEngine,
+    nowMs: number,
+    showColorblindLabels = false
+  ): void {
     const ctx = targetCanvas.getContext('2d');
     if (!ctx) return;
     const w = targetCanvas.width;
     const h = targetCanvas.height;
     const t = nowMs / 1000;
+    const camCanSee = (x: number, y: number): boolean => hasLineOfSight(cam.x, cam.y, x, y, engine.doors);
 
     ctx.fillStyle = '#09111e';
     ctx.fillRect(0, 0, w, h);
@@ -361,24 +386,41 @@ export class GameRenderer {
     this.drawStationHull(ctx, t);
     this.drawFloors(ctx, t);
     this.drawDoors(ctx, engine, t);
-    this.drawVents(ctx, engine, false, null);
+    this.drawVents(ctx, engine, false, null, camCanSee);
 
     for (const p of PROPS) {
-      if (p.kind !== 'roundTable') this.drawProp(ctx, p, t, undefined, engine.players);
+      if (p.kind === 'pod') this.drawProp(ctx, p, t, undefined, engine.players);
     }
     this.drawEmergencyTableDetail(ctx, engine, t);
 
+    const drawList: Array<{ y: number; draw: () => void }> = [];
+    for (const p of PROPS) {
+      if (p.kind === 'pod' || p.kind === 'roundTable') continue;
+      drawList.push({ y: p.y + p.h, draw: () => this.drawProp(ctx, p, t, undefined, engine.players) });
+    }
     for (const b of engine.bodies) {
-      this.drawDownedBody(ctx, b, false, t);
+      if (!camCanSee(b.x, b.y)) continue;
+      drawList.push({ y: b.y + 12, draw: () => this.drawDownedBody(ctx, b, false, t, nowMs) });
     }
     for (const p of engine.players) {
       if (!p.alive || p.inVentId) continue;
+      if (!camCanSee(p.x, p.y)) continue;
       const disguiseTarget = p.disguisePlayerId
         ? engine.players.find((o) => o.id === p.disguisePlayerId)
         : undefined;
-      this.drawCharacter(ctx, p, false, undefined, false, t, disguiseTarget);
+      drawList.push({
+        y: p.y + 20,
+        draw: () => this.drawCharacter(ctx, p, false, undefined, showColorblindLabels, t, disguiseTarget),
+      });
     }
+    drawList.sort((a, b) => a.y - b.y);
+    for (let i = 0; i < drawList.length; i++) drawList[i].draw();
     ctx.restore();
+
+    if (engine.sabotage?.id === 'lights') {
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.56)';
+      ctx.fillRect(0, 0, w, h);
+    }
 
     // CRT scanline & cool surveillance tint
     ctx.fillStyle = 'rgba(20, 184, 166, 0.08)';
@@ -588,8 +630,14 @@ export class GameRenderer {
     const ledPulse = 0.55 + 0.45 * Math.sin(t * 2.8);
     ctx.fillStyle = `rgba(20, 184, 166, ${(0.45 * ledPulse).toFixed(2)})`;
     for (const rm of ROOMS) {
-      ctx.fillRect(rm.rect.x + 24, rm.rect.y - 10, 48, 3);
-      ctx.fillRect(rm.rect.x + rm.rect.w - 72, rm.rect.y - 10, 48, 3);
+      if (rm.id === 'atrium') {
+        // Place Atrium north conduit LEDs clear of corridor openings (900..1020, 1380..1500) and viewport (1080..1320)
+        ctx.fillRect(1026, rm.rect.y - 10, 44, 3);
+        ctx.fillRect(1330, rm.rect.y - 10, 44, 3);
+      } else {
+        ctx.fillRect(rm.rect.x + 24, rm.rect.y - 10, 48, 3);
+        ctx.fillRect(rm.rect.x + rm.rect.w - 72, rm.rect.y - 10, 48, 3);
+      }
     }
 
     // Panoramic starfield viewport window strip on north Atrium wall
@@ -835,12 +883,13 @@ export class GameRenderer {
   }
 
   private drawDustMotes(ctx: CanvasRenderingContext2D, t: number): void {
+    const spanX = WORLD_W - 360;
     ctx.save();
     ctx.fillStyle = 'rgba(226, 232, 240, 0.22)';
     for (let i = 0; i < this.dustMotes.length; i++) {
       const m = this.dustMotes[i];
-      const mx = ((m.x + t * m.vx) % (WORLD_W - 360)) + 180;
-      const my = ((m.y + Math.sin(t * 0.8 + m.phase) * 18) % (WORLD_H - 240)) + 120;
+      const mx = ((((m.x - 180 + t * m.vx) % spanX) + spanX) % spanX) + 180;
+      const my = Math.max(120, Math.min(WORLD_H - 120, m.y + Math.sin(t * 0.8 + m.phase) * 18));
       ctx.beginPath();
       ctx.arc(mx, my, m.r, 0, Math.PI * 2);
       ctx.fill();
@@ -865,11 +914,12 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D,
     engine: GameEngine,
     canVent: boolean,
-    highlightId: string | null
+    highlightId: string | null,
+    isVisible?: (x: number, y: number, pad?: number) => boolean
   ): void {
     for (const v of VENTS) {
       const hi = canVent && v.id === highlightId;
-      const anim = Math.min(1, (engine.ventAnims.get(v.id) ?? 0) * 2.2);
+      const anim = isVisible && !isVisible(v.x, v.y, 26) ? 0 : Math.min(1, (engine.ventAnims.get(v.id) ?? 0) * 2.2);
       ctx.save();
       ctx.translate(v.x, v.y);
 
@@ -903,10 +953,15 @@ export class GameRenderer {
     }
   }
 
-  private drawFootprints(ctx: CanvasRenderingContext2D, engine: GameEngine): void {
+  private drawFootprints(
+    ctx: CanvasRenderingContext2D,
+    engine: GameEngine,
+    isVisible?: (x: number, y: number, pad?: number) => boolean
+  ): void {
     for (let i = 0; i < engine.effects.footprints.length; i++) {
       const f = engine.effects.footprints[i];
       if (!f.active) continue;
+      if (isVisible && !isVisible(f.x, f.y, 12)) continue;
       ctx.save();
       ctx.translate(f.x, f.y);
       ctx.rotate(f.angle);
@@ -927,14 +982,16 @@ export class GameRenderer {
     avail: ActionAvailability,
     t: number
   ): void {
-    const activeSet = new Set(
-      local && local.role === 'CREW'
-        ? local.tasks.filter((tk) => !tk.completed).map((tk) => tk.stationId)
-        : []
-    );
+    this.activeTaskStationIds.clear();
+    if (local && local.role === 'CREW') {
+      for (let i = 0; i < local.tasks.length; i++) {
+        const tk = local.tasks[i];
+        if (!tk.completed) this.activeTaskStationIds.add(tk.stationId);
+      }
+    }
 
     for (const st of TASK_STATIONS) {
-      const isMine = activeSet.has(st.id);
+      const isMine = this.activeTaskStationIds.has(st.id);
       const isNear = avail.useTarget?.kind === 'task' && avail.useTarget.station.id === st.id;
       const pulse = 0.5 + 0.5 * Math.sin(t * 4.5);
 
@@ -998,7 +1055,7 @@ export class GameRenderer {
 
   private drawEmergencyTableDetail(ctx: CanvasRenderingContext2D, engine: GameEngine, t: number): void {
     const pulse = 0.5 + 0.5 * Math.sin(t * 3.5);
-    const canCall = engine.meetingCooldown <= 0 && !engine.sabotage;
+    const canCall = engine.meetingCooldown <= 0 && !engine.sabotage && engine.localPlayer?.emergenciesLeft !== 0;
     ctx.save();
     ctx.translate(EMERGENCY_POS.x, EMERGENCY_POS.y);
 
@@ -1388,11 +1445,32 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  private drawDownedBody(ctx: CanvasRenderingContext2D, body: DownedBody, highlight: boolean, t: number): void {
+  private drawDownedBody(
+    ctx: CanvasRenderingContext2D,
+    body: DownedBody,
+    highlight: boolean,
+    t: number,
+    nowMs = t * 1000
+  ): void {
     const suit = SUIT_PALETTES[body.suitIndex] ?? SUIT_PALETTES[0];
     const pulse = 0.5 + 0.5 * Math.sin(t * 7);
     ctx.save();
     ctx.translate(body.x, body.y);
+
+    if (body.noisemakerUntil && nowMs < body.noisemakerUntil) {
+      const ringA = (t * 1.9) % 1;
+      const ringB = (t * 1.9 + 0.5) % 1;
+      ctx.strokeStyle = `rgba(239, 68, 68, ${(1 - ringA) * 0.85})`;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24 + ringA * 44, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(245, 158, 11, ${(1 - ringB) * 0.78})`;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24 + ringB * 44, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     if (highlight) {
       ctx.strokeStyle = '#ef4444';
@@ -1592,25 +1670,7 @@ export class GameRenderer {
     }
 
     // 3. Sculpted Spacesuit Torso & Dome Helmet (one organic tapered silhouette)
-    ctx.beginPath();
-    if (floating) {
-      // Scalloped wispy ghost bottom!
-      ctx.moveTo(-17, -4);
-      ctx.bezierCurveTo(-17, -26, 17, -26, 17, -4);
-      ctx.lineTo(17, 13);
-      ctx.quadraticCurveTo(12, 20, 6, 13);
-      ctx.quadraticCurveTo(0, 21, -6, 13);
-      ctx.quadraticCurveTo(-12, 20, -17, 13);
-      ctx.closePath();
-    } else {
-      ctx.moveTo(-17, -4);
-      ctx.bezierCurveTo(-17, -26, 17, -26, 17, -4);
-      ctx.lineTo(17, 9);
-      ctx.quadraticCurveTo(17, 16, 10, 16);
-      ctx.lineTo(-10, 16);
-      ctx.quadraticCurveTo(-17, 16, -17, 9);
-      ctx.closePath();
-    }
+    this.traceSuitSilhouette(ctx, floating);
     ctx.fillStyle = suit.shade;
     ctx.fill();
 
@@ -1642,7 +1702,8 @@ export class GameRenderer {
     }
     ctx.restore();
 
-    // Crisp outer ink stroke around whole suit
+    // Crisp outer ink stroke around whole suit (re-trace since restore() does not restore paths)
+    this.traceSuitSilhouette(ctx, floating);
     ctx.strokeStyle = '#090f1a';
     ctx.lineWidth = 3.2;
     ctx.stroke();
@@ -1686,6 +1747,27 @@ export class GameRenderer {
       this.drawAccessory(ctx, chosenAcc, suit.highlight);
     }
     ctx.restore();
+  }
+
+  private traceSuitSilhouette(ctx: CanvasRenderingContext2D, floating: boolean): void {
+    ctx.beginPath();
+    if (floating) {
+      ctx.moveTo(-17, -4);
+      ctx.bezierCurveTo(-17, -26, 17, -26, 17, -4);
+      ctx.lineTo(17, 13);
+      ctx.quadraticCurveTo(12, 20, 6, 13);
+      ctx.quadraticCurveTo(0, 21, -6, 13);
+      ctx.quadraticCurveTo(-12, 20, -17, 13);
+      ctx.closePath();
+    } else {
+      ctx.moveTo(-17, -4);
+      ctx.bezierCurveTo(-17, -26, 17, -26, 17, -4);
+      ctx.lineTo(17, 9);
+      ctx.quadraticCurveTo(17, 16, 10, 16);
+      ctx.lineTo(-10, 16);
+      ctx.quadraticCurveTo(-17, 16, -17, 9);
+      ctx.closePath();
+    }
   }
 
   private drawEmblem(ctx: CanvasRenderingContext2D, emblem: SuitEmblem, cx: number, cy: number, color: string): void {
@@ -1773,10 +1855,15 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  private drawParticles(ctx: CanvasRenderingContext2D, engine: GameEngine): void {
+  private drawParticles(
+    ctx: CanvasRenderingContext2D,
+    engine: GameEngine,
+    isVisible?: (x: number, y: number, pad?: number) => boolean
+  ): void {
     for (let i = 0; i < engine.effects.particles.length; i++) {
       const p = engine.effects.particles[i];
       if (!p.active) continue;
+      if (isVisible && !isVisible(p.x, p.y, 24)) continue;
       const ratio = Math.max(0, p.life / p.maxLife);
       ctx.save();
       ctx.globalAlpha = p.kind === 'steam' || p.kind === 'ghost' ? ratio * 0.65 : ratio;
@@ -1799,6 +1886,7 @@ export class GameRenderer {
     for (let i = 0; i < engine.effects.callouts.length; i++) {
       const c = engine.effects.callouts[i];
       if (!c.active) continue;
+      if (isVisible && !isVisible(c.x, c.y, 24)) continue;
       const ratio = Math.max(0, c.life / c.maxLife);
       ctx.save();
       ctx.globalAlpha = ratio;
@@ -1819,12 +1907,15 @@ export class GameRenderer {
     radius: number,
     zoom: number,
     lightsOut: boolean,
-    doors?: GameEngine['doors']
+    doors?: GameEngine['doors'],
+    shakeX = 0,
+    shakeY = 0
   ): void {
     const sCtx = this.shadowCtx;
-    const w = this.shadowCanvas.width;
-    const h = this.shadowCanvas.height;
+    const w = this.width;
+    const h = this.height;
 
+    sCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     sCtx.globalCompositeOperation = 'source-over';
     sCtx.clearRect(0, 0, w, h);
     sCtx.fillStyle = lightsOut ? 'rgba(3, 6, 12, 0.96)' : 'rgba(5, 9, 18, 0.86)';
@@ -1832,7 +1923,7 @@ export class GameRenderer {
 
     const poly = computeVisibilityPolygon(px, py, radius, doors);
     sCtx.save();
-    sCtx.translate(w / 2, h / 2);
+    sCtx.translate(w / 2 + shakeX, h / 2 + shakeY);
     sCtx.scale(zoom, zoom);
     sCtx.translate(-this.camX, -this.camY);
 
@@ -1860,7 +1951,16 @@ export class GameRenderer {
     let targetY: number | null = null;
     let color = '#fbbf24';
 
-    if (engine.noiseAlert && local.role === 'CREW') {
+    if (engine.sabotage?.id === 'reactor') {
+      if (!engine.sabotage.fixedA) {
+        targetX = engine.sabotage.fixX;
+        targetY = engine.sabotage.fixY;
+      } else if (!engine.sabotage.fixedB && engine.sabotage.fixBX !== undefined && engine.sabotage.fixBY !== undefined) {
+        targetX = engine.sabotage.fixBX;
+        targetY = engine.sabotage.fixBY;
+      }
+      color = '#ef4444';
+    } else if (engine.noiseAlert && local.role === 'CREW') {
       targetX = engine.noiseAlert.x;
       targetY = engine.noiseAlert.y;
       color = '#ef4444';
@@ -1868,11 +1968,11 @@ export class GameRenderer {
       if (!engine.sabotage.fixedA) {
         targetX = engine.sabotage.fixX;
         targetY = engine.sabotage.fixY;
-      } else if (engine.sabotage.fixBX !== undefined && engine.sabotage.fixBY !== undefined) {
+      } else if (!engine.sabotage.fixedB && engine.sabotage.fixBX !== undefined && engine.sabotage.fixBY !== undefined) {
         targetX = engine.sabotage.fixBX;
         targetY = engine.sabotage.fixBY;
       }
-      color = engine.sabotage.id === 'reactor' ? '#ef4444' : engine.sabotage.id === 'comms' ? '#38bdf8' : '#f59e0b';
+      color = engine.sabotage.id === 'comms' ? '#38bdf8' : '#f59e0b';
     } else if (local.role === 'CREW') {
       let bestDist = Infinity;
       for (const tk of local.tasks) {
@@ -1894,7 +1994,7 @@ export class GameRenderer {
     const sy = (targetY - this.camY) * zoom + this.height / 2;
     if (sx > 48 && sx < this.width - 48 && sy > 48 && sy < this.height - 48) return;
 
-    const ang = Math.atan2(targetY - local.y, targetX - local.x);
+    const ang = Math.atan2(targetY - this.camY, targetX - this.camX);
     const orbit = Math.min(this.width, this.height) * 0.24 + Math.sin(t * 5) * 4;
     const ax = this.width / 2 + Math.cos(ang) * orbit;
     const ay = this.height / 2 + Math.sin(ang) * orbit;

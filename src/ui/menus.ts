@@ -67,6 +67,11 @@ export class MenusOverlay {
   private ejectTextTimer: number | null = null;
   private resultsTimer: number | null = null;
   private lastOnlineStatus: string | null = null;
+  private lobbyInteracting = false;
+  private pendingLobbyArgs: Parameters<MenusOverlay['renderLobby']> | null = null;
+  private flushTimer: number | null = null;
+  private disarmTimers: number[] = [];
+  private onWindowPointerUpBound: () => void;
 
   constructor(parent: HTMLElement, cb: MenuCallbacks) {
     this.cb = cb;
@@ -97,6 +102,54 @@ export class MenusOverlay {
       if (e.target === this.onlineEl) this.onlineEl.classList.add('hidden');
     });
 
+    // Preserve active range drags and focused <select> menus against incoming network lobby updates
+    const scheduleFlush = () => {
+      if (this.flushTimer !== null) window.clearTimeout(this.flushTimer);
+      this.flushTimer = window.setTimeout(() => {
+        this.flushTimer = null;
+        if (!this.lobbyInteracting && this.pendingLobbyArgs) {
+          const args = this.pendingLobbyArgs;
+          this.pendingLobbyArgs = null;
+          this.renderLobby(...args);
+        }
+      }, 0);
+    };
+    this.lobbyEl.addEventListener('pointerdown', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.matches('input[type="range"], select')) {
+        this.lobbyInteracting = true;
+      }
+    });
+    this.lobbyEl.addEventListener('focusin', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.matches('select')) {
+        this.lobbyInteracting = true;
+      }
+    });
+    this.lobbyEl.addEventListener('focusout', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.matches('select')) {
+        this.lobbyInteracting = false;
+        scheduleFlush();
+      }
+    });
+    this.lobbyEl.addEventListener('change', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.matches('input[type="range"], select')) {
+        this.lobbyInteracting = false;
+        scheduleFlush();
+      }
+    });
+    this.onWindowPointerUpBound = () => {
+      if (!this.lobbyInteracting) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active.matches('select') && this.lobbyEl.contains(active)) return;
+      this.lobbyInteracting = false;
+      scheduleFlush();
+    };
+    window.addEventListener('pointerup', this.onWindowPointerUpBound);
+    window.addEventListener('pointercancel', this.onWindowPointerUpBound);
+
     parent.appendChild(this.menuEl);
     parent.appendChild(this.lobbyEl);
     parent.appendChild(this.onlineEl);
@@ -107,6 +160,11 @@ export class MenusOverlay {
 
   renderMainMenu(prefs: SavedPrefs, onlineStatus: string | null, stats?: CareerStats): void {
     this.lastOnlineStatus = onlineStatus;
+    const liveStatusEl = this.onlineEl.querySelector('[data-online-status]');
+    if (liveStatusEl && !this.onlineEl.classList.contains('hidden')) {
+      liveStatusEl.textContent = onlineStatus ?? '';
+      liveStatusEl.classList.toggle('hidden', !onlineStatus);
+    }
     const suit = SUIT_PALETTES[prefs.suitIndex] ?? SUIT_PALETTES[0];
     const wins = (stats?.crewWins ?? 0) + (stats?.impWins ?? 0);
     const inIframe = typeof window !== 'undefined' && window.parent !== window;
@@ -157,6 +215,7 @@ export class MenusOverlay {
             </button>
             <span class="pilot-tag" style="--pt:${suit.body}"><i></i>${esc(prefs.playerName)}</span>
           </div>
+          ${onlineStatus ? `<div class="online-note" data-menu-online-status role="status">${esc(onlineStatus)}</div>` : ''}
         </div>
       </div>
     `;
@@ -344,7 +403,7 @@ export class MenusOverlay {
             <button type="submit" class="btn-chunky btn-cobalt" data-join>JOIN</button>
           </form>
           <div class="online-note hidden" data-online-err role="alert"></div>
-          ${this.lastOnlineStatus ? `<div class="online-note">${esc(this.lastOnlineStatus)}</div>` : ''}
+          <div class="online-note ${this.lastOnlineStatus ? '' : 'hidden'}" data-online-status role="status">${this.lastOnlineStatus ? esc(this.lastOnlineStatus) : ''}</div>
         </div>
       </div>
     `;
@@ -384,15 +443,32 @@ export class MenusOverlay {
     lobbyMessages: Array<{ id: string; senderName: string; f4tId?: string; text: string; suitIndex: number }> = [],
     free4talkMeId: string | null = null
   ): void {
+    if (this.lobbyInteracting) {
+      this.pendingLobbyArgs = [prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId];
+      return;
+    }
+    this.pendingLobbyArgs = null;
+
     const isF4T = Boolean(free4talkMeId);
     const isNetworked = Boolean(roomCode) || isF4T;
     const prevScroll = this.lobbyEl.querySelector('.dock-scroll')?.scrollTop ?? 0;
-    const prevDraft = (this.lobbyEl.querySelector('[data-lobby-chat-input]') as HTMLInputElement | null)?.value ?? '';
-    const hadChatFocus = document.activeElement === this.lobbyEl.querySelector('[data-lobby-chat-input]');
+    const prevChatList = this.lobbyEl.querySelector('[data-lobby-chat-list]');
+    const prevChatNearBottom = !prevChatList
+      || prevChatList.scrollHeight - prevChatList.scrollTop - prevChatList.clientHeight < 48;
+    const prevChatScroll = prevChatList?.scrollTop ?? 0;
+    const prevChatEl = this.lobbyEl.querySelector('[data-lobby-chat-input]') as HTMLInputElement | null;
+    const prevDraft = prevChatEl?.value ?? '';
+    const hadChatFocus = Boolean(prevChatEl && document.activeElement === prevChatEl);
+    const prevChatSelStart = hadChatFocus && prevChatEl ? prevChatEl.selectionStart : null;
+    const prevChatSelEnd = hadChatFocus && prevChatEl ? prevChatEl.selectionEnd : null;
     const prevNameEl = this.lobbyEl.querySelector('[data-name]') as HTMLInputElement | null;
     const hadNameFocus = Boolean(prevNameEl && document.activeElement === prevNameEl);
     const prevNameDraft = hadNameFocus && prevNameEl ? prevNameEl.value : prefs.playerName;
-    const prevNameSel = hadNameFocus && prevNameEl ? prevNameEl.selectionStart : null;
+    const prevNameSelStart = hadNameFocus && prevNameEl ? prevNameEl.selectionStart : null;
+    const prevNameSelEnd = hadNameFocus && prevNameEl ? prevNameEl.selectionEnd : null;
+    const takenSuits = isNetworked
+      ? new Set(players.filter((p) => !p.isLocal).map((p) => p.suitIndex))
+      : new Set<number>();
     const s = prefs.settings;
     const tints: VisorTint[] = ['sky', 'gold', 'rose', 'mint', 'violet'];
     const badges: BadgeStyle[] = ['solid', 'outline', 'glow'];
@@ -626,12 +702,12 @@ export class MenusOverlay {
           </div>
 
           <div class="suit-picker">
-            ${SUIT_PALETTES.map(
-              (sp, idx) =>
-                `<button type="button" class="suit-btn ${idx === prefs.suitIndex ? 'is-active' : ''}" data-suit="${idx}" style="--sc:${sp.body}" aria-label="${sp.name} suit" title="${sp.name}">
+            ${SUIT_PALETTES.map((sp, idx) => {
+              const taken = takenSuits.has(idx);
+              return `<button type="button" class="suit-btn ${idx === prefs.suitIndex ? 'is-active' : ''} ${taken ? 'is-taken' : ''}" data-suit="${idx}" style="--sc:${sp.body}" aria-label="${sp.name} suit${taken ? ' (taken)' : ''}" title="${taken ? 'Taken' : sp.name}" ${taken ? 'disabled' : ''}>
                   ${suitPortraitSvg(idx, 28, prefs.visorTint, prefs.hat)}
-                </button>`
-            ).join('')}
+                </button>`;
+            }).join('')}
           </div>
         </div>
 
@@ -680,12 +756,16 @@ export class MenusOverlay {
     if (scrollEl && prevScroll > 0) scrollEl.scrollTop = prevScroll;
 
     const lList = this.lobbyEl.querySelector('[data-lobby-chat-list]');
-    if (lList) lList.scrollTop = lList.scrollHeight;
+    if (lList) {
+      lList.scrollTop = prevChatNearBottom ? lList.scrollHeight : prevChatScroll;
+    }
     const lForm = this.lobbyEl.querySelector('[data-lobby-chat-form]');
     const lInp = this.lobbyEl.querySelector('[data-lobby-chat-input]') as HTMLInputElement | null;
     if (hadChatFocus && lInp) {
       lInp.focus();
-      lInp.setSelectionRange(lInp.value.length, lInp.value.length);
+      const sStart = prevChatSelStart ?? lInp.value.length;
+      const sEnd = prevChatSelEnd ?? sStart;
+      lInp.setSelectionRange(sStart, sEnd);
     }
     lForm?.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -699,8 +779,9 @@ export class MenusOverlay {
     const nameInp = this.lobbyEl.querySelector('[data-name]') as HTMLInputElement | null;
     if (hadNameFocus && nameInp) {
       nameInp.focus();
-      const pos = prevNameSel ?? nameInp.value.length;
-      nameInp.setSelectionRange(pos, pos);
+      const sStart = prevNameSelStart ?? nameInp.value.length;
+      const sEnd = prevNameSelEnd ?? sStart;
+      nameInp.setSelectionRange(sStart, sEnd);
     }
     nameInp?.addEventListener('change', () => {
       this.cb.onUpdatePrefs({ playerName: nameInp.value.trim().slice(0, 14) || 'Pilot' });
@@ -744,6 +825,8 @@ export class MenusOverlay {
             enableEngineer: false,
             enableNoisemaker: false,
             enableShapeshifter: false,
+            emergencyMeetings: 2,
+            botBackfill: true,
           });
         } else if (mode === 'classic') {
           this.cb.onUpdateSettings({
@@ -765,6 +848,8 @@ export class MenusOverlay {
             enableEngineer: false,
             enableNoisemaker: false,
             enableShapeshifter: false,
+            emergencyMeetings: 1,
+            botBackfill: true,
           });
         } else if (mode === 'expert') {
           this.cb.onUpdateSettings({
@@ -786,6 +871,8 @@ export class MenusOverlay {
             enableEngineer: true,
             enableNoisemaker: true,
             enableShapeshifter: true,
+            emergencyMeetings: 1,
+            botBackfill: true,
           });
         }
       });
@@ -811,7 +898,15 @@ export class MenusOverlay {
       });
       el.addEventListener('change', () => {
         const key = el.dataset.setting as keyof GameSettings;
-        this.cb.onUpdateSettings({ [key]: Number(el.value) });
+        const val = Number(el.value);
+        if (key === 'playerCount') {
+          const maxImp = Math.max(1, Math.min(3, Math.floor((val - 1) / 2)));
+          if (s.impostorCount > maxImp) {
+            this.cb.onUpdateSettings({ playerCount: val, impostorCount: maxImp });
+            return;
+          }
+        }
+        this.cb.onUpdateSettings({ [key]: val });
       });
     });
 
@@ -860,7 +955,9 @@ export class MenusOverlay {
       .join(', ');
     const desc = isImp
       ? subRole === 'SHAPESHIFTER'
-        ? 'Morph into crewmates, sabotage systems, and avoid getting voted out.'
+        ? allies.length > 0
+          ? `Ally: ${allyNamesHtml} - Morph into crewmates, sabotage systems, and avoid getting voted out.`
+          : 'Morph into crewmates, sabotage systems, and avoid getting voted out.'
         : allies.length > 0
           ? `Ally: ${allyNamesHtml} - Eliminate crew and sabotage.`
           : 'Fake tasks, sabotage systems, and outnumber the crew.'
@@ -936,7 +1033,7 @@ export class MenusOverlay {
     }
   }
 
-  showResults(res: MatchResult, players: Player[], localRole: Role, autoResetSec = 20): void {
+  showResults(res: MatchResult, players: Player[], localRole: Role, isHost = true, autoResetSec = 20): void {
     this.clearResultsTimer();
     const won = res.winner === localRole;
     const imps = players.filter((p) => res.impostorIds.includes(p.id));
@@ -966,7 +1063,7 @@ export class MenusOverlay {
           ${players
             .map((p) => {
               const isImp = res.impostorIds.includes(p.id);
-              const sub = p.subRole && p.subRole !== 'STANDARD' ? ` / ${p.subRole}` : '';
+              const sub = p.subRole && p.subRole !== 'STANDARD' ? ` / ${esc(p.subRole)}` : '';
               const status = p.alive ? 'ALIVE' : p.ejected ? 'EJECTED' : 'DOWN';
               const done = p.tasks.length > 0 ? p.tasks.filter((t) => t.completed).length : (p.netTasksDone ?? 0);
               const tot = p.tasks.length > 0 ? p.tasks.length : (p.netTasksTotal ?? 0);
@@ -991,8 +1088,12 @@ export class MenusOverlay {
         <div class="results-countdown" data-res-cd>Returning to lobby in ${autoResetSec}s...</div>
 
         <div class="results-actions">
-          <button type="button" class="btn-chunky btn-play" data-replay>${iconSvg('refresh', 18)}<span>PLAY AGAIN</span></button>
-          <button type="button" class="btn-chunky btn-steel" data-tolobby>LOBBY</button>
+          ${
+            isHost
+              ? `<button type="button" class="btn-chunky btn-play" data-replay>${iconSvg('refresh', 18)}<span>PLAY AGAIN</span></button>
+                 <button type="button" class="btn-chunky btn-steel" data-tolobby>LOBBY</button>`
+              : `<div class="waiting-host">Waiting for host...</div>`
+          }
         </div>
       </div>
     `;
@@ -1022,6 +1123,8 @@ export class MenusOverlay {
   }
 
   openSettings(prefs: SavedPrefs, inGame = false, isHost = true): void {
+    this.clearDisarmTimers();
+    const onMainMenu = !inGame && !this.menuEl.classList.contains('hidden');
     const volPct = Math.round((prefs.masterVolume ?? 0.7) * 100);
     this.settingsEl.innerHTML = `
       <div class="game-dialog settings-card">
@@ -1048,7 +1151,11 @@ export class MenusOverlay {
               ? `<button type="button" class="btn-chunky btn-amber-solid" data-end-match>END MATCH</button>`
               : ''
           }
-          <button type="button" class="btn-chunky btn-alert" data-leave>MAIN MENU</button>
+          ${
+            onMainMenu
+              ? ''
+              : `<button type="button" class="btn-chunky btn-alert" data-leave>MAIN MENU</button>`
+          }
         </div>
       </div>
     `;
@@ -1060,6 +1167,9 @@ export class MenusOverlay {
     volInp?.addEventListener('input', () => {
       const v = Number(volInp.value);
       if (volLbl) volLbl.textContent = `${v}%`;
+    });
+    volInp?.addEventListener('change', () => {
+      const v = Number(volInp.value);
       this.cb.onUpdatePrefs({ masterVolume: v / 100 });
     });
 
@@ -1082,30 +1192,49 @@ export class MenusOverlay {
       this.closeSettings();
     });
 
-    // 2-tap safety confirm for END MATCH and MAIN MENU
+    // 2-tap safety confirm for END MATCH and MAIN MENU (auto-disarms after 4s)
     let endArmed = false;
+    let endTimer: number | null = null;
     const endBtn = this.settingsEl.querySelector('[data-end-match]') as HTMLButtonElement | null;
     endBtn?.addEventListener('click', () => {
       if (!endArmed) {
         endArmed = true;
         endBtn.textContent = 'CONFIRM END?';
+        endTimer = window.setTimeout(() => {
+          endArmed = false;
+          endBtn.textContent = 'END MATCH';
+        }, 4000);
+        this.disarmTimers.push(endTimer);
         return;
       }
+      if (endTimer !== null) window.clearTimeout(endTimer);
       this.closeSettings();
       this.cb.onEndMatch?.();
     });
 
     let leaveArmed = false;
+    let leaveTimer: number | null = null;
     const leaveBtn = this.settingsEl.querySelector('[data-leave]') as HTMLButtonElement | null;
     leaveBtn?.addEventListener('click', () => {
       if (inGame && !leaveArmed) {
         leaveArmed = true;
         leaveBtn.textContent = 'CONFIRM LEAVE?';
+        leaveTimer = window.setTimeout(() => {
+          leaveArmed = false;
+          leaveBtn.textContent = 'MAIN MENU';
+        }, 4000);
+        this.disarmTimers.push(leaveTimer);
         return;
       }
+      if (leaveTimer !== null) window.clearTimeout(leaveTimer);
       this.closeSettings();
       this.cb.onBackToMenu();
     });
+  }
+
+  private clearDisarmTimers(): void {
+    this.disarmTimers.forEach((id) => window.clearTimeout(id));
+    this.disarmTimers = [];
   }
 
   hasOpenModal(): boolean {
@@ -1113,6 +1242,7 @@ export class MenusOverlay {
   }
 
   closeSettings(): void {
+    this.clearDisarmTimers();
     this.settingsEl.classList.add('hidden');
     this.onlineEl.classList.add('hidden');
   }
@@ -1120,11 +1250,26 @@ export class MenusOverlay {
   setScreen(mode: 'MENU' | 'LOBBY' | 'GAME'): void {
     this.menuEl.classList.toggle('hidden', mode !== 'MENU');
     this.lobbyEl.classList.toggle('hidden', mode !== 'LOBBY');
+    if (mode !== 'LOBBY') {
+      this.lobbyInteracting = false;
+      this.pendingLobbyArgs = null;
+      if (this.flushTimer !== null) {
+        window.clearTimeout(this.flushTimer);
+        this.flushTimer = null;
+      }
+    }
   }
 
   destroy(): void {
     this.clearEjectTimer();
     this.clearResultsTimer();
+    this.clearDisarmTimers();
+    if (this.flushTimer !== null) {
+      window.clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    window.removeEventListener('pointerup', this.onWindowPointerUpBound);
+    window.removeEventListener('pointercancel', this.onWindowPointerUpBound);
     this.menuEl.remove();
     this.lobbyEl.remove();
     this.onlineEl.remove();

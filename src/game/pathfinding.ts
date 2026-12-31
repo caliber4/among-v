@@ -16,9 +16,11 @@ const queue = new Int32Array(TOTAL);
 let stamp = 0;
 
 function toCell(x: number, y: number): [number, number] {
+  const cx = Number.isFinite(x) ? Math.floor(x / GRID_SIZE) : 0;
+  const cy = Number.isFinite(y) ? Math.floor(y / GRID_SIZE) : 0;
   return [
-    Math.max(0, Math.min(GRID_COLS - 1, Math.floor(x / GRID_SIZE))),
-    Math.max(0, Math.min(GRID_ROWS - 1, Math.floor(y / GRID_SIZE))),
+    Math.max(0, Math.min(GRID_COLS - 1, cx)),
+    Math.max(0, Math.min(GRID_ROWS - 1, cy)),
   ];
 }
 
@@ -88,23 +90,41 @@ export function findPath(startX: number, startY: number, goalX: number, goalY: n
     return [{ x: goalX, y: goalY }];
   }
 
-  const raw: Vec2[] = [];
+  const raw: Array<{ c: number; r: number }> = [];
   let cur = goalIdx;
   while (cur !== -1 && cur !== startIdx) {
     const c = cur % GRID_COLS;
     const r = (cur - c) / GRID_COLS;
-    raw.push({
-      x: c * GRID_SIZE + GRID_SIZE / 2,
-      y: r * GRID_SIZE + GRID_SIZE / 2,
-    });
+    raw.push({ c, r });
     cur = parent[cur];
   }
   raw.reverse();
 
-  // Keep every 2nd waypoint plus final exact target for natural curves
+  // Keep every 2nd waypoint while preserving turn points that avoid cutting unwalkable corners
   const out: Vec2[] = [];
-  for (let i = 0; i < raw.length; i += 2) {
-    out.push(raw[i]);
+  if (raw.length > 0) {
+    out.push({
+      x: raw[0].c * GRID_SIZE + GRID_SIZE / 2,
+      y: raw[0].r * GRID_SIZE + GRID_SIZE / 2,
+    });
+    let prev = raw[0];
+    for (let i = 2; i < raw.length; i += 2) {
+      const cell = raw[i];
+      if (prev.c !== cell.c && prev.r !== cell.r) {
+        if (!isGridWalkable(prev.c, cell.r) || !isGridWalkable(cell.c, prev.r)) {
+          const mid = raw[i - 1];
+          out.push({
+            x: mid.c * GRID_SIZE + GRID_SIZE / 2,
+            y: mid.r * GRID_SIZE + GRID_SIZE / 2,
+          });
+        }
+      }
+      out.push({
+        x: cell.c * GRID_SIZE + GRID_SIZE / 2,
+        y: cell.r * GRID_SIZE + GRID_SIZE / 2,
+      });
+      prev = cell;
+    }
   }
   out.push({ x: goalX, y: goalY });
   return out;

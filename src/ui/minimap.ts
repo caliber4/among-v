@@ -123,7 +123,7 @@ export class MinimapOverlay {
 
     // Local player tasks (normal circle, common diamond, visual ringed green)
     const local = engine.localPlayer;
-    if (local && local.role === 'CREW') {
+    if (local && local.role === 'CREW' && engine.sabotage?.id !== 'comms') {
       for (const tk of local.tasks) {
         if (tk.completed) continue;
         const st = TASK_STATIONS.find((s) => s.id === tk.stationId);

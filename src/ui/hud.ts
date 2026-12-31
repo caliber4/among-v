@@ -58,6 +58,7 @@ export class HudOverlay {
   private joyZone: HTMLElement;
   private joyKnob: HTMLElement;
   private joyActive = false;
+  private joyPointerId: number | null = null;
   private joyOriginX = 0;
   private joyOriginY = 0;
   private cb: HudCallbacks;
@@ -263,8 +264,11 @@ export class HudOverlay {
     });
 
     this.joyZone.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (this.joyPointerId !== null) return;
       e.preventDefault();
       this.joyActive = true;
+      this.joyPointerId = e.pointerId;
       const rect = this.joyZone.getBoundingClientRect();
       this.joyOriginX = rect.left + rect.width / 2;
       this.joyOriginY = rect.top + rect.height / 2;
@@ -272,17 +276,23 @@ export class HudOverlay {
       this.updateJoy(e.clientX, e.clientY);
     });
     this.joyZone.addEventListener('pointermove', (e: PointerEvent) => {
-      if (!this.joyActive) return;
+      if (!this.joyActive || e.pointerId !== this.joyPointerId) return;
       this.updateJoy(e.clientX, e.clientY);
     });
-    const endJoy = () => {
-      if (!this.joyActive) return;
-      this.joyActive = false;
-      this.joyKnob.style.transform = 'translate(0px, 0px)';
-      this.cb.onJoystick(0, 0);
+    const endJoy = (e: PointerEvent) => {
+      if (!this.joyActive || e.pointerId !== this.joyPointerId) return;
+      this.resetJoystick();
     };
     this.joyZone.addEventListener('pointerup', endJoy);
     this.joyZone.addEventListener('pointercancel', endJoy);
+    this.joyZone.addEventListener('lostpointercapture', endJoy);
+  }
+
+  resetJoystick(): void {
+    this.joyPointerId = null;
+    this.joyActive = false;
+    this.joyKnob.style.transform = 'translate(0px, 0px)';
+    this.cb.onJoystick(0, 0);
   }
 
   private updateJoy(cx: number, cy: number): void {
@@ -313,18 +323,15 @@ export class HudOverlay {
     }
     if (!visible) {
       this.closePopovers();
-      this.ventMenu.classList.add('hidden');
       this.lastVentKey = '';
       this.lastMorphKey = '';
-      this.joyActive = false;
-      this.joyKnob.style.transform = 'translate(0px, 0px)';
-      this.cb.onJoystick(0, 0);
+      this.resetJoystick();
     }
   }
 
   closePopovers(): boolean {
     let closed = false;
-    for (const pop of [this.sabMenu, this.morphMenu, this.roleTipEl]) {
+    for (const pop of [this.sabMenu, this.morphMenu, this.ventMenu, this.roleTipEl]) {
       if (!pop.classList.contains('hidden')) {
         pop.classList.add('hidden');
         closed = true;
@@ -365,15 +372,17 @@ export class HudOverlay {
       this.taskBarFill.style.width = `${pct}%`;
       this.taskPctEl.textContent = `${pct}%`;
     }
+    const isImp = local.role === 'IMPOSTOR';
     const fracEl = this.el.querySelector('[data-task-frac]');
     if (fracEl) {
-      fracEl.textContent =
-        engine.sabotage?.id === 'comms'
-          ? 'COMMS'
-          : `${local.tasks.filter((t) => t.completed).length}/${local.tasks.length}`;
+      fracEl.classList.toggle('hidden', isImp);
+      if (!isImp) {
+        fracEl.textContent =
+          engine.sabotage?.id === 'comms'
+            ? 'COMMS'
+            : `${local.tasks.filter((t) => t.completed).length}/${local.tasks.length}`;
+      }
     }
-
-    const isImp = local.role === 'IMPOSTOR';
     this.taskTitleEl.textContent = isImp ? 'CREW PROGRESS' : 'TASKS';
     const isMedic = local.subRole === 'MEDIC';
     const isEng = local.subRole === 'ENGINEER';
@@ -431,7 +440,7 @@ export class HudOverlay {
           local.tasks
             .map((t) => {
               const room = getRoomById(t.roomId)?.name ?? '';
-              return `<li class="${t.completed ? 'is-done' : ''}"><span>${t.label}${t.common ? ' <em class="shared-tag" title="Same task for every crewmate">SHARED</em>' : ''}</span><small>${room}</small></li>`;
+              return `<li class="${t.completed ? 'is-done' : ''}"><span>${escapeHtml(t.label)}${t.common ? ' <em class="shared-tag" title="Same task for every crewmate">SHARED</em>' : ''}</span><small>${escapeHtml(room)}</small></li>`;
             })
             .join('');
       }
@@ -487,7 +496,7 @@ export class HudOverlay {
             .map((lid) => {
               const targetVent = VENTS.find((v) => v.id === lid);
               const rmName = targetVent ? getRoomById(targetVent.roomId)?.name ?? lid : lid;
-              return `<button type="button" class="sab-choice" data-vent-dest="${lid}">${iconSvg('vent', 15)} <span>TO ${rmName}</span></button>`;
+              return `<button type="button" class="sab-choice" data-vent-dest="${escapeHtml(lid)}">${iconSvg('vent', 15)} <span>TO ${escapeHtml(rmName)}</span></button>`;
             })
             .join('');
           this.ventMenu.innerHTML = `<button type="button" class="sab-choice" data-vent-dest="EXIT">${iconSvg('close', 15)} <span>EXIT HERE</span></button>${opts}`;
@@ -506,6 +515,7 @@ export class HudOverlay {
       const canOpenMorph = avail.canMorph || local.morphTimer > 0;
       this.btnMorph.disabled = !canOpenMorph;
       this.btnMorph.classList.toggle('is-ready', canOpenMorph);
+      if (!canOpenMorph) this.morphMenu.classList.add('hidden');
       this.morphCdEl.textContent =
         local.morphTimer > 0.1
           ? `${Math.ceil(local.morphTimer)}s`
@@ -513,16 +523,18 @@ export class HudOverlay {
             ? String(Math.ceil(local.morphCooldown))
             : '';
       const targets = engine.players.filter((p) => p.alive && !p.isLocal);
-      const morphKey = `${local.morphTimer > 0 ? 1 : 0}:${targets.map((p) => `${p.id}:${p.name}`).join('|')}`;
+      const morphKey = local.morphTimer > 0
+        ? 'MORPHED'
+        : `0:${targets.map((p) => `${p.id}:${p.name}`).join('|')}`;
       if (morphKey !== this.lastMorphKey) {
         this.lastMorphKey = morphKey;
-        const opts = targets
-          .map((p) => `<button type="button" class="sab-choice" data-morph-id="${escapeHtml(p.id)}"><span>${escapeHtml(p.name)}</span></button>`)
-          .join('');
-        const unmorph = local.morphTimer > 0
-          ? `<button type="button" class="sab-choice" data-morph-id="NONE"><span>UNMORPH</span></button>`
-          : '';
-        this.morphMenu.innerHTML = `${unmorph}${opts}`;
+        if (local.morphTimer > 0) {
+          this.morphMenu.innerHTML = `<button type="button" class="sab-choice" data-morph-id="NONE"><span>UNMORPH</span></button>`;
+        } else {
+          this.morphMenu.innerHTML = targets
+            .map((p) => `<button type="button" class="sab-choice" data-morph-id="${escapeHtml(p.id)}"><span>${escapeHtml(p.name)}</span></button>`)
+            .join('');
+        }
       }
     } else {
       this.lastMorphKey = '';
@@ -542,6 +554,7 @@ export class HudOverlay {
 
       this.btnSab.disabled = !avail.canSabotage;
       this.btnSab.classList.toggle('is-ready', avail.canSabotage);
+      if (!avail.canSabotage) this.sabMenu.classList.add('hidden');
       const nextCd = Math.min(avail.sabotageCooldown, avail.doorCooldown);
       this.sabCdEl.textContent = !avail.canSabotage && nextCd > 0.1 ? String(Math.ceil(nextCd)) : '';
 
@@ -655,7 +668,7 @@ export class HudOverlay {
       ctx.fillRect(c.x * sx - 2, c.y * sy - 2, 4, 4);
     }
 
-    if (local.role === 'CREW') {
+    if (local.role === 'CREW' && engine.sabotage?.id !== 'comms') {
       ctx.fillStyle = '#fbbf24';
       for (const tk of local.tasks) {
         if (tk.completed) continue;

@@ -18,6 +18,9 @@ import http from 'node:http';
 import { WebSocketServer } from 'ws';
 
 const PORT = Number(process.env.PORT || 8787);
+const MAX_ROOMS = 200;
+const MAX_CONNECTIONS = 1000;
+const RESULTS_AUTO_RESET_MS = 20000;
 const STALE_ROOM_MS = 1000 * 60 * 20;
 const HEARTBEAT_INTERVAL_MS = 15000;
 const CLEANUP_INTERVAL_MS = 60000;
@@ -150,8 +153,22 @@ function isPointBlockedByDoor(x, y, radius, doorsClosed) {
   return false;
 }
 
-function isPointWalkable(x, y, doorsClosed, radius = 12) {
-  if (!isPointInFloor(x, y)) return false;
+function isPointWalkable(x, y, doorsClosed, radius = 21) {
+  const d = radius * 0.72;
+  const pts = [
+    [x, y],
+    [x - radius, y],
+    [x + radius, y],
+    [x, y - radius],
+    [x, y + radius],
+    [x - d, y - d],
+    [x + d, y - d],
+    [x - d, y + d],
+    [x + d, y + d],
+  ];
+  for (let i = 0; i < pts.length; i++) {
+    if (!isPointInFloor(pts[i][0], pts[i][1])) return false;
+  }
   if (isPointBlockedByDoor(x, y, radius, doorsClosed)) return false;
   const rPad = radius * 0.72;
   for (let i = 0; i < PROPS.length; i++) {
@@ -318,9 +335,12 @@ const rooms = new Map();
 
 function makeCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = '';
-  for (let i = 0; i < 4; i++) out += chars[Math.floor(Math.random() * chars.length)];
-  return rooms.has(out) ? makeCode() : out;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    let out = '';
+    for (let i = 0; i < 4; i++) out += chars[Math.floor(Math.random() * chars.length)];
+    if (!rooms.has(out)) return out;
+  }
+  return null;
 }
 
 function makeToken() {
@@ -435,7 +455,11 @@ function assignTasks(targetCount, commonIds) {
   }));
 }
 
-function resetPositionsToTable(room) {
+function resetPositionsToTable(room, isMatchStart = false) {
+  const now = Date.now();
+  const cdSec = isMatchStart
+    ? Math.max(8, room.settings.eliminateCooldown * 0.65)
+    : Math.max(8, room.settings.eliminateCooldown);
   let idx = 0;
   for (const p of room.players.values()) {
     const sp = SPAWN_POINTS[idx % SPAWN_POINTS.length];
@@ -447,11 +471,31 @@ function resetPositionsToTable(room) {
     p.ventExitAt = 0;
     p.disguisePlayerId = null;
     p.morphEndsAt = 0;
+    p.botTarget = null;
+    p.botPath = [];
     p.facingX = sp.x <= 1200 ? 1 : -1;
-    p.eliminateCooldownUntil = Date.now() + Math.max(8, room.settings.eliminateCooldown) * 1000;
+    p.killCdRemainMs = cdSec * 1000;
+    p.eliminateCooldownUntil = now + p.killCdRemainMs;
     idx++;
   }
-  room.meetingCooldownUntil = Date.now() + 12000;
+  room.meetingCooldownUntil = now + 12000;
+}
+
+function returnRoomToLobby(room) {
+  room.phase = 'LOBBY';
+  room.phaseEndsAt = 0;
+  room.bodies = [];
+  room.noiseAlert = null;
+  room.sabotage = null;
+  room.meeting = null;
+  room.ejection = null;
+  room.result = null;
+  room.doorsClosedUntil = 0;
+  room.camViewers?.clear();
+  for (const [pid, p] of room.players.entries()) {
+    if (p.isBot) room.players.delete(pid);
+  }
+  resetPositionsToTable(room);
 }
 
 function assignRoles(room) {
@@ -499,7 +543,7 @@ function assignRoles(room) {
   if (room.settings.enableEngineer && crew[cIdx]) crew[cIdx++].subRole = 'ENGINEER';
   if (room.settings.enableNoisemaker && crew[cIdx]) crew[cIdx++].subRole = 'NOISEMAKER';
   if (room.settings.enableShapeshifter && imps[0]) imps[0].subRole = 'SHAPESHIFTER';
-  resetPositionsToTable(room);
+  resetPositionsToTable(room, true);
 }
 
 function backfillBots(room) {
@@ -625,7 +669,7 @@ function makeSnapshot(room, viewerId) {
       morphCooldown: isSelf ? Math.max(0, ((p.morphCooldownUntil || 0) - now) / 1000) : undefined,
       morphTimer: isSelf && p.morphEndsAt > now ? Math.max(0, (p.morphEndsAt - now) / 1000) : undefined,
       emergenciesLeft: p.emergenciesLeft,
-      medicScanUsed: Boolean(p.medicScanUsed),
+      medicScanUsed: isSelf || revealAll ? Boolean(p.medicScanUsed) : undefined,
       role: canSeeRole ? p.role : undefined,
       subRole: isSelf || revealAll ? p.subRole : undefined,
       tasks: isSelf ? p.tasks : undefined,
@@ -729,16 +773,19 @@ function checkWin(room) {
   const durationSec = Math.max(1, Math.round((Date.now() - (room.matchStartTime || Date.now())) / 1000));
   if (aliveImp === 0) {
     room.phase = 'RESULTS';
+    room.phaseEndsAt = Date.now() + RESULTS_AUTO_RESET_MS;
     room.result = { winner: 'CREW', reason: 'CREW_VOTE', impostorIds, tasksDone, tasksTotal, durationSec };
     return true;
   }
   if (tasksTotal > 0 && tasksDone >= tasksTotal) {
     room.phase = 'RESULTS';
+    room.phaseEndsAt = Date.now() + RESULTS_AUTO_RESET_MS;
     room.result = { winner: 'CREW', reason: 'CREW_TASKS', impostorIds, tasksDone, tasksTotal, durationSec };
     return true;
   }
   if (aliveImp >= aliveCrew) {
     room.phase = 'RESULTS';
+    room.phaseEndsAt = Date.now() + RESULTS_AUTO_RESET_MS;
     room.result = { winner: 'IMPOSTOR', reason: 'IMPOSTOR_OUTNUMBER', impostorIds, tasksDone, tasksTotal, durationSec };
     return true;
   }
@@ -789,6 +836,8 @@ function startMeeting(room, caller, reason, body = null) {
     }
     p.disguisePlayerId = null;
     p.morphEndsAt = 0;
+    p.botTarget = null;
+    p.botPath = [];
     p.vx = 0;
     p.vy = 0;
   }
@@ -867,6 +916,7 @@ function allAliveVoted(room) {
 }
 
 function tickRoomBots(room, now, dt) {
+  if (room.sockets.size === 0) return;
   if (room.phase === 'PLAYING') {
     let dirty = false;
     const speed = BASE_SPEED * (room.settings.speedMultiplier || 1) * 0.85;
@@ -879,12 +929,17 @@ function tickRoomBots(room, now, dt) {
           if (pending && now >= (bot.botWaitUntil || 0)) {
             pending.completed = true;
             bot.botWaitUntil = now + 8000 + Math.random() * 6000;
-            checkWin(room);
+            if (checkWin(room)) {
+              broadcast(room);
+              return;
+            }
             dirty = true;
           }
         }
         continue;
       }
+
+      if (bot.inVentId) continue;
 
       // Crew bots report nearby bodies
       if (bot.role === 'CREW' && room.bodies.length > 0) {
@@ -920,7 +975,10 @@ function tickRoomBots(room, now, dt) {
           if (isNoise) {
             room.noiseAlert = { x: victim.x, y: victim.y, roomName: getRoomAt(victim.x, victim.y).name, until: now + NOISEMAKER_ALERT_MS };
           }
-          checkWin(room);
+          if (checkWin(room)) {
+            broadcast(room);
+            return;
+          }
           dirty = true;
           continue;
         }
@@ -981,7 +1039,10 @@ function tickRoomBots(room, now, dt) {
           } else if (bot.botTarget.kind === 'task' && bot.role === 'CREW') {
             const task = (bot.tasks || []).find((t) => t.stationId === bot.botTarget.stationId && !t.completed);
             if (task) task.completed = true;
-            checkWin(room);
+            if (checkWin(room)) {
+              broadcast(room);
+              return;
+            }
           }
           bot.botTarget = null;
           bot.botPath = [];
@@ -1034,7 +1095,7 @@ function tickRoomBots(room, now, dt) {
 
 // HTTP server with readiness /health check for cloud deployments
 const server = http.createServer((req, res) => {
-  if (req.url === '/health') {
+  if (req.url?.split('?')[0] === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
     res.end(
       JSON.stringify({
@@ -1050,14 +1111,48 @@ const server = http.createServer((req, res) => {
   res.end('Among V authoritative WebSocket server is running.');
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: 16384 });
+wss.on('error', () => {});
 
 wss.on('connection', (ws) => {
+  ws.on('error', () => {});
+  if (wss.clients.size > MAX_CONNECTIONS) {
+    try { ws.close(1013, 'Server busy'); } catch {}
+    return;
+  }
+
   ws.isAlive = true;
   let currentRoom = null;
   let playerId = null;
   let windowStart = Date.now();
   let msgCount = 0;
+
+  function leaveCurrentRoom(socket) {
+    if (!currentRoom || !playerId) return;
+    if (currentRoom.sockets.get(playerId) !== socket) {
+      currentRoom = null;
+      playerId = null;
+      return;
+    }
+    const room = currentRoom;
+    const pid = playerId;
+    currentRoom = null;
+    playerId = null;
+    room.sockets.delete(pid);
+    room.camViewers?.delete(pid);
+    if (room.phase === 'LOBBY') {
+      room.players.delete(pid);
+    } else {
+      const p = room.players.get(pid);
+      if (p) {
+        p.connected = false;
+        p.isBot = true;
+      }
+    }
+    migrateHost(room);
+    room.lastActivity = Date.now();
+    if (room.sockets.size > 0) broadcast(room);
+  }
 
   ws.on('pong', () => {
     ws.isAlive = true;
@@ -1077,16 +1172,28 @@ wss.on('connection', (ws) => {
     } catch {
       return;
     }
+    if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'ping') {
       ws.isAlive = true;
-      ws.send(JSON.stringify({ type: 'pong', t: msg.t }));
+      if (ws.readyState === 1 && typeof msg.t === 'number' && Number.isFinite(msg.t)) {
+        ws.send(JSON.stringify({ type: 'pong', t: msg.t }));
+      }
       return;
     }
 
     if (msg.type === 'create_room') {
+      if (currentRoom) leaveCurrentRoom(ws);
+      if (rooms.size >= MAX_ROOMS) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Server room limit reached.' }));
+        return;
+      }
       const code = makeCode();
-      playerId = `p-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+      if (!code) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Unable to allocate room code.' }));
+        return;
+      }
+      playerId = `p-${crypto.randomBytes(6).toString('hex')}`;
       const token = makeToken();
       currentRoom = {
         code,
@@ -1153,6 +1260,7 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'join_room') {
+      if (currentRoom) leaveCurrentRoom(ws);
       const code = String(msg.code || '').toUpperCase().trim();
       const room = rooms.get(code);
       if (!room) {
@@ -1172,10 +1280,10 @@ wss.on('connection', (ws) => {
             playerId = p.id;
             currentRoom = room;
             const oldWs = room.sockets.get(playerId);
+            room.sockets.set(playerId, ws);
             if (oldWs && oldWs !== ws && oldWs.readyState <= 1) {
               try { oldWs.close(); } catch {}
             }
-            room.sockets.set(playerId, ws);
             migrateHost(room);
             ws.send(JSON.stringify({ type: 'joined', playerId, token: p.token, snapshot: makeSnapshot(room, playerId) }));
             broadcast(room);
@@ -1192,7 +1300,7 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify({ type: 'error', message: 'Room is full.' }));
         return;
       }
-      playerId = `p-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+      playerId = `p-${crypto.randomBytes(6).toString('hex')}`;
       const token = makeToken();
       currentRoom = room;
       room.lastActivity = now;
@@ -1241,17 +1349,7 @@ wss.on('connection', (ws) => {
     if (!player) return;
 
     if (msg.type === 'leave_room') {
-      currentRoom.sockets.delete(playerId);
-      currentRoom.camViewers?.delete(playerId);
-      if (currentRoom.phase === 'LOBBY') currentRoom.players.delete(playerId);
-      else {
-        player.connected = false;
-        player.isBot = true;
-      }
-      migrateHost(currentRoom);
-      if (currentRoom.sockets.size > 0) broadcast(currentRoom);
-      currentRoom = null;
-      playerId = null;
+      leaveCurrentRoom(ws);
       return;
     }
 
@@ -1315,19 +1413,7 @@ wss.on('connection', (ws) => {
         broadcast(currentRoom);
       }
     } else if (msg.type === 'return_lobby' && playerId === currentRoom.hostId) {
-      currentRoom.phase = 'LOBBY';
-      currentRoom.bodies = [];
-      currentRoom.noiseAlert = null;
-      currentRoom.sabotage = null;
-      currentRoom.meeting = null;
-      currentRoom.ejection = null;
-      currentRoom.result = null;
-      currentRoom.doorsClosedUntil = 0;
-      currentRoom.camViewers?.clear();
-      for (const [pid, p] of currentRoom.players.entries()) {
-        if (p.isBot) currentRoom.players.delete(pid);
-      }
-      resetPositionsToTable(currentRoom);
+      returnRoomToLobby(currentRoom);
       broadcast(currentRoom);
     } else if (msg.type === 'move' && (currentRoom.phase === 'LOBBY' || currentRoom.phase === 'PLAYING')) {
       if (player.inVentId) return;
@@ -1346,16 +1432,30 @@ wss.on('connection', (ws) => {
         player.x = targetX;
         player.y = targetY;
       } else {
-        // Living players validated against station floors, props & sealed corridor doors
+        // Living players validated against station floors, props & sealed corridor doors in <= 16px steps
         const doorsClosed = now < (currentRoom.doorsClosedUntil || 0);
-        if (isPointWalkable(targetX, player.y, doorsClosed, 10)) player.x = targetX;
-        if (isPointWalkable(player.x, targetY, doorsClosed, 10)) player.y = targetY;
+        const totalDx = targetX - player.x;
+        const totalDy = targetY - player.y;
+        const segDist = Math.hypot(totalDx, totalDy);
+        const steps = Math.max(1, Math.ceil(segDist / 16));
+        const stepDx = totalDx / steps;
+        const stepDy = totalDy / steps;
+        for (let i = 0; i < steps; i++) {
+          const nextX = player.x + stepDx;
+          if (isPointWalkable(nextX, player.y, doorsClosed)) player.x = nextX;
+          const nextY = player.y + stepDy;
+          if (isPointWalkable(player.x, nextY, doorsClosed)) player.y = nextY;
+        }
       }
       player.vx = clamp(Number(msg.vx) || 0, -400, 400);
       player.vy = clamp(Number(msg.vy) || 0, -400, 400);
       if (Math.abs(player.vx) > 2) player.facingX = player.vx >= 0 ? 1 : -1;
       currentRoom.posDirty = true;
-    } else if (msg.type === 'start_match' && playerId === currentRoom.hostId) {
+    } else if (
+      msg.type === 'start_match' &&
+      playerId === currentRoom.hostId &&
+      (currentRoom.phase === 'LOBBY' || currentRoom.phase === 'RESULTS')
+    ) {
       currentRoom.settings = sanitizeSettings(currentRoom.settings, msg.settings);
       backfillBots(currentRoom);
       assignRoles(currentRoom);
@@ -1423,7 +1523,12 @@ wss.on('connection', (ws) => {
         currentRoom.doorCooldownUntil = now + DOOR_CD_MS;
         currentRoom.doorsClosedUntil = now + DOOR_SEAL_MS;
         broadcast(currentRoom);
-      } else if (SABOTAGE_META[msg.kind] && !currentRoom.sabotage && now >= currentRoom.sabotageCooldownUntil) {
+      } else if (
+        typeof msg.kind === 'string' &&
+        Object.hasOwn(SABOTAGE_META, msg.kind) &&
+        !currentRoom.sabotage &&
+        now >= currentRoom.sabotageCooldownUntil
+      ) {
         const meta = SABOTAGE_META[msg.kind];
         currentRoom.sabotage = {
           id: meta.id,
@@ -1442,7 +1547,7 @@ wss.on('connection', (ws) => {
         };
         broadcast(currentRoom);
       }
-    } else if (msg.type === 'fix_sabotage' && currentRoom.phase === 'PLAYING' && currentRoom.sabotage && player.alive) {
+    } else if (msg.type === 'fix_sabotage' && currentRoom.phase === 'PLAYING' && currentRoom.sabotage && player.alive && !player.inVentId) {
       const isNodeB = msg.node === 'B' && currentRoom.sabotage.fixBX !== undefined;
       const fx = isNodeB ? currentRoom.sabotage.fixBX : currentRoom.sabotage.fixX;
       const fy = isNodeB ? currentRoom.sabotage.fixBY : currentRoom.sabotage.fixY;
@@ -1454,7 +1559,7 @@ wss.on('connection', (ws) => {
         currentRoom.sabotageCooldownUntil = now + SABOTAGE_CD_MS;
       }
       broadcast(currentRoom);
-    } else if (msg.type === 'scan_body' && currentRoom.phase === 'PLAYING' && player.alive && player.subRole === 'MEDIC' && !player.medicScanUsed) {
+    } else if (msg.type === 'scan_body' && currentRoom.phase === 'PLAYING' && player.alive && !player.inVentId && player.subRole === 'MEDIC' && !player.medicScanUsed) {
       const body = currentRoom.bodies.find((b) => b.id === msg.bodyId);
       if (body && !body.scanned && Math.hypot(body.x - player.x, body.y - player.y) <= 220) {
         body.scanned = true;
@@ -1492,8 +1597,9 @@ wss.on('connection', (ws) => {
         }
       }
       broadcast(currentRoom);
-    } else if (msg.type === 'morph' && currentRoom.phase === 'PLAYING' && player.role === 'IMPOSTOR' && player.subRole === 'SHAPESHIFTER' && player.alive) {
+    } else if (msg.type === 'morph' && currentRoom.phase === 'PLAYING' && player.role === 'IMPOSTOR' && player.subRole === 'SHAPESHIFTER' && player.alive && !player.inVentId) {
       if (!msg.targetId) {
+        if (!player.disguisePlayerId) return;
         player.disguisePlayerId = null;
         player.morphEndsAt = 0;
         player.morphCooldownUntil = now + SHAPESHIFT_CD_MS;
@@ -1505,12 +1611,12 @@ wss.on('connection', (ws) => {
         player.morphEndsAt = now + SHAPESHIFT_MS;
       }
       broadcast(currentRoom);
-    } else if (msg.type === 'report' && player.alive && currentRoom.phase === 'PLAYING') {
-      const body = currentRoom.bodies.find((b) => b.id === msg.bodyId) || currentRoom.bodies[0];
+    } else if (msg.type === 'report' && player.alive && !player.inVentId && currentRoom.phase === 'PLAYING') {
+      const body = currentRoom.bodies.find((b) => b.id === msg.bodyId);
       if (body && Math.hypot(body.x - player.x, body.y - player.y) <= 220) {
         startMeeting(currentRoom, player, 'body', body);
       }
-    } else if (msg.type === 'watch_cams' && currentRoom.phase === 'PLAYING' && player.alive) {
+    } else if (msg.type === 'watch_cams' && currentRoom.phase === 'PLAYING' && player.alive && !player.inVentId) {
       if (!currentRoom.camViewers) currentRoom.camViewers = new Set();
       const prev = currentRoom.camViewers.size;
       if (msg.active) currentRoom.camViewers.add(playerId);
@@ -1519,6 +1625,7 @@ wss.on('connection', (ws) => {
     } else if (
       msg.type === 'emergency' &&
       player.alive &&
+      !player.inVentId &&
       currentRoom.phase === 'PLAYING' &&
       !currentRoom.sabotage &&
       now >= (currentRoom.meetingCooldownUntil || 0) &&
@@ -1527,7 +1634,11 @@ wss.on('connection', (ws) => {
       if (Math.hypot(player.x - EMERGENCY_POS.x, player.y - EMERGENCY_POS.y) <= EMERGENCY_RADIUS + 105) {
         startMeeting(currentRoom, player, 'emergency');
       }
-    } else if (msg.type === 'chat' && currentRoom.meeting) {
+    } else if (
+      msg.type === 'chat' &&
+      currentRoom.meeting &&
+      (currentRoom.phase === 'MEETING' || currentRoom.phase === 'VOTING' || currentRoom.phase === 'VOTE_REVEAL')
+    ) {
       if (now - (player.lastChatAt || 0) < CHAT_COOLDOWN_MS) return;
       player.lastChatAt = now;
       const text = String(msg.text || '').trim().slice(0, 120);
@@ -1564,17 +1675,7 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    if (!currentRoom || !playerId) return;
-    const p = currentRoom.players.get(playerId);
-    if (p) {
-      p.connected = false;
-      p.isBot = true;
-    }
-    currentRoom.sockets.delete(playerId);
-    currentRoom.camViewers?.delete(playerId);
-    migrateHost(currentRoom);
-    currentRoom.lastActivity = Date.now();
-    if (currentRoom.sockets.size > 0) broadcast(currentRoom);
+    leaveCurrentRoom(ws);
   });
 });
 
@@ -1615,6 +1716,7 @@ const phaseTimer = setInterval(() => {
         const { tasksDone, tasksTotal } = countTasks(room);
         const durationSec = Math.max(1, Math.round((now - (room.matchStartTime || now)) / 1000));
         room.phase = 'RESULTS';
+        room.phaseEndsAt = now + RESULTS_AUTO_RESET_MS;
         room.result = {
           winner: 'IMPOSTOR',
           reason: 'IMPOSTOR_REACTOR',
@@ -1664,6 +1766,9 @@ const phaseTimer = setInterval(() => {
         room.ejection = null;
         resetPositionsToTable(room);
       }
+      broadcast(room);
+    } else if (room.phase === 'RESULTS' && room.phaseEndsAt > 0 && now >= room.phaseEndsAt) {
+      returnRoomToLobby(room);
       broadcast(room);
     }
   }

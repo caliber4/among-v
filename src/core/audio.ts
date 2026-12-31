@@ -28,6 +28,17 @@ const SFX_FILES: Record<string, string> = {
   lose: './sfx/lose.mp3',
 };
 
+const ROOM_AMBIENT_FREQ: Record<string, number> = {
+  reactor: 145,
+  engine: 165,
+  power: 185,
+  medbay: 270,
+  lab: 250,
+  bridge: 310,
+  cargo: 205,
+  atrium: 240,
+};
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -69,6 +80,7 @@ export class SoundEngine {
   }
 
   setMasterVolume(volume: number): void {
+    if (!Number.isFinite(volume)) return;
     this.masterVolume = Math.max(0, Math.min(1, volume));
     if (this.masterGain && this.ctx) {
       try {
@@ -178,20 +190,11 @@ export class SoundEngine {
   }
 
   setRoomAmbience(roomId: string): void {
-    if (this.currentRoomId === roomId || !this.ambientFilter || !this.ctx) return;
+    const changed = this.currentRoomId !== roomId;
     this.currentRoomId = roomId;
-    const freqMap: Record<string, number> = {
-      reactor: 145,
-      engine: 165,
-      power: 185,
-      medbay: 270,
-      lab: 250,
-      bridge: 310,
-      cargo: 205,
-      atrium: 240,
-    };
+    if (!changed || !this.ambientFilter || !this.ctx) return;
     try {
-      this.ambientFilter.frequency.setTargetAtTime(freqMap[roomId] ?? 220, this.ctx.currentTime, 0.35);
+      this.ambientFilter.frequency.setTargetAtTime(ROOM_AMBIENT_FREQ[roomId] ?? 220, this.ctx.currentTime, 0.35);
     } catch {
       // Safe no-op
     }
@@ -226,7 +229,7 @@ export class SoundEngine {
       gain.gain.value = 0.036;
       const filter = this.ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 220;
+      filter.frequency.value = ROOM_AMBIENT_FREQ[this.currentRoomId] ?? 220;
       filter.connect(gain);
       gain.connect(this.masterGain);
 

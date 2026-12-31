@@ -34,6 +34,7 @@ export class MeetingOverlay {
   private lastMsgKey = '';
   private lastGridKey = '';
   private quickGhostMode: boolean | null = null;
+  private isComposing = false;
 
   constructor(parent: HTMLElement, cb: MeetingCallbacks) {
     this.cb = cb;
@@ -87,7 +88,7 @@ export class MeetingOverlay {
             <div class="quick-wheel hidden" data-quick></div>
             <form class="chat-form" data-form>
               <button type="button" class="btn-chip quick-toggle" data-quick-toggle aria-label="Quick phrases" title="Quick phrases">${iconSvg('chat', 15)}<span>QUICK</span></button>
-              <input type="text" class="game-input chat-input" data-input maxlength="100" placeholder="Type clue..." aria-label="Chat message" />
+              <input type="text" class="game-input chat-input" data-input maxlength="120" placeholder="Type clue..." aria-label="Chat message" />
               <button type="submit" class="btn-icon-sq send-btn" aria-label="Send message">${iconSvg('send', 18)}</button>
             </form>
           </div>
@@ -143,9 +144,17 @@ export class MeetingOverlay {
       this.cb.onChat(phrase.text, phrase.icon);
     });
 
+    this.chatInput.addEventListener('compositionstart', () => {
+      this.isComposing = true;
+    });
+    this.chatInput.addEventListener('compositionend', () => {
+      this.isComposing = false;
+    });
+
     const form = this.el.querySelector('[data-form]') as HTMLFormElement;
     form.addEventListener('submit', (e) => {
       e.preventDefault();
+      if (this.isComposing) return;
       const val = this.chatInput.value.trim();
       if (!val) return;
       this.chatInput.value = '';
@@ -160,6 +169,9 @@ export class MeetingOverlay {
       this.lastGridKey = '';
       this.skipTallyEl.innerHTML = '';
       this.quickPanel.classList.add('hidden');
+      this.chatInput.value = '';
+      this.chatInput.blur();
+      this.isComposing = false;
     }
   }
 
@@ -252,16 +264,27 @@ export class MeetingOverlay {
       ? latestMsg.senderId
       : '';
 
+    const votesSig = Object.entries(meeting.votes)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join(',');
     const gridKey = [
       canVote ? '1' : '0',
       revealingVotes ? 'R' : 'N',
+      engine.settings.anonymousVotes ? 'A' : 'P',
+      local?.role ?? '',
       localVotedFor ?? '',
       speakerId,
-      engine.players.map((p) => `${p.id}:${p.alive ? 1 : 0}:${meeting.votes[p.id] ?? ''}`).join(','),
+      engine.players
+        .map((p) => `${p.id}:${p.alive ? 1 : 0}:${p.name}:${p.suitIndex}:${p.f4tId ?? ''}:${p.cardStyle ?? ''}:${meeting.votes[p.id] ?? ''}`)
+        .join(','),
+      votesSig,
     ].join('|');
 
     if (gridKey !== this.lastGridKey) {
       this.lastGridKey = gridKey;
+      const anon = engine.settings.anonymousVotes;
+      const allVoteTargets = Object.values(meeting.votes);
       // Show living players first so active suspects are effortless to scan
       const ordered = [...engine.players].sort((a, b) => Number(b.alive) - Number(a.alive));
       const cardsHtml = ordered
@@ -273,33 +296,38 @@ export class MeetingOverlay {
           const isSpeaking = p.id === speakerId && p.alive;
           const isAllyImp = local?.role === 'IMPOSTOR' && p.role === 'IMPOSTOR';
           const mySubTag = p.isLocal && p.subRole !== 'STANDARD' ? p.subRole : '';
-          const voters = revealingVotes
+          const voters = revealingVotes && !anon
             ? engine.players.filter((v) => meeting.votes[v.id] === p.id)
             : [];
+          const voteCount = revealingVotes
+            ? anon
+              ? allVoteTargets.filter((t) => t === p.id).length
+              : voters.length
+            : 0;
 
           const cardStyle = p.cardStyle ?? 'ivory';
           const isDarkCard = cardStyle === 'stars';
           return `
             <div class="vote-card-wrap ${!p.alive ? 'is-down' : ''} ${isMyPick ? 'is-my-pick' : ''} ${isSpeaking ? 'is-speaking' : ''}">
-              <button type="button" class="vote-card card-${cardStyle}" style="--suit-c:${suit.body}" data-pid="${p.id}" ${!canVote || !p.alive ? 'disabled' : ''}>
+              <button type="button" class="vote-card card-${escapeHtml(cardStyle)}" style="--suit-c:${suit.body}" data-pid="${escapeHtml(p.id)}" ${!canVote || !p.alive ? 'disabled' : ''}>
                 <div class="vote-avatar" style="background:${suit.body}22;border-color:${suit.body}">${suitPortraitSvg(p.suitIndex, 34, p.visorTint, p.hat)}</div>
                 <div class="vote-info">
                   <span class="vote-name ${isAllyImp ? 'imp-name' : ''}">${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '112px', height: '18px', fontSize: '13px', color: isAllyImp ? '#ef4444' : isDarkCard ? '#f8fafc' : '#0f172a' }) : escapeHtml(p.name)}</span>
                   <div class="vote-meta-row">
                     <span class="vote-suit">${suit.name}</span>
                     ${p.isLocal ? `<em class="you-tag">YOU</em>` : ''}
-                    ${mySubTag ? `<em class="sub-role-tag">${mySubTag}</em>` : ''}
+                    ${mySubTag ? `<em class="sub-role-tag">${escapeHtml(mySubTag)}</em>` : ''}
                     ${!p.alive ? `<em class="out-tag">OUT</em>` : ''}
                   </div>
                   ${
-                    voters.length > 0
-                      ? `<div class="voter-pips">${voters
-                          .map((v) =>
-                            engine.settings.anonymousVotes
-                              ? `<span class="anon-vote-dot" title="Anonymous vote">?</span>`
-                              : `<span class="voter-pip" title="${escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 18, v.visorTint, v.hat)}</span>`
-                          )
-                          .join('')}</div>`
+                    voteCount > 0
+                      ? `<div class="voter-pips">${
+                          anon
+                            ? Array.from({ length: voteCount }, () => `<span class="anon-vote-dot" title="Anonymous vote">?</span>`).join('')
+                            : voters
+                                .map((v) => `<span class="voter-pip" title="${escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 18, v.visorTint, v.hat)}</span>`)
+                                .join('')
+                        }</div>`
                       : ''
                   }
                 </div>
@@ -308,7 +336,7 @@ export class MeetingOverlay {
                   ${isMyPick ? `<span class="badge-my-pick" title="Your vote">${iconSvg('check', 12)}</span>` : ''}
                   ${voted && p.alive && !revealingVotes ? `<span class="badge-voted">VOTED</span>` : ''}
                   ${!p.alive ? `<span class="badge-out">${iconSvg('close', 14)}</span>` : ''}
-                  ${revealingVotes && voters.length > 0 ? `<span class="badge-tally">${voters.length}</span>` : ''}
+                  ${revealingVotes && voteCount > 0 ? `<span class="badge-tally">${voteCount}</span>` : ''}
                 </div>
               </button>
             </div>
@@ -318,23 +346,27 @@ export class MeetingOverlay {
       this.gridEl.innerHTML = cardsHtml;
 
       if (revealingVotes) {
-        const skippers = engine.players.filter((v) => meeting.votes[v.id] === 'SKIP');
-        this.skipTallyEl.innerHTML = skippers.length > 0
-          ? `<span class="badge-tally">${skippers.length}</span>` +
-            skippers
-              .map((v) =>
-                engine.settings.anonymousVotes
-                  ? `<span class="anon-vote-dot" title="Anonymous skip">?</span>`
-                  : `<span class="voter-pip" title="${escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 22, v.visorTint)}</span>`
-              )
-              .join('')
-          : '';
+        if (anon) {
+          const skipCount = allVoteTargets.filter((t) => t === 'SKIP').length;
+          this.skipTallyEl.innerHTML = skipCount > 0
+            ? `<span class="badge-tally">${skipCount}</span>` +
+              Array.from({ length: skipCount }, () => `<span class="anon-vote-dot" title="Anonymous skip">?</span>`).join('')
+            : '';
+        } else {
+          const skippers = engine.players.filter((v) => meeting.votes[v.id] === 'SKIP');
+          this.skipTallyEl.innerHTML = skippers.length > 0
+            ? `<span class="badge-tally">${skippers.length}</span>` +
+              skippers
+                .map((v) => `<span class="voter-pip" title="${escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 22, v.visorTint, v.hat)}</span>`)
+                .join('')
+            : '';
+        }
       } else {
         this.skipTallyEl.innerHTML = '';
       }
     }
 
-    const msgKey = `${visibleMsgs.length}:${visibleMsgs[visibleMsgs.length - 1]?.id ?? ''}:${visibleMsgs[0]?.id ?? ''}`;
+    const msgKey = visibleMsgs.map((m) => m.id).join(',');
     if (msgKey !== this.lastMsgKey) {
       const chatCountEl = this.el.querySelector('[data-chat-count]');
       const playerMsgCount = visibleMsgs.filter((m) => !m.system).length;

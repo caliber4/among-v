@@ -134,7 +134,7 @@ export const CAMERAS: readonly CameraDef[] = [
 export const CONSOLES: readonly ConsoleDef[] = [
   { id: 'con-sec-atrium', kind: 'security', label: 'CAMERAS', roomId: 'atrium', x: 960, y: 582 },
   { id: 'con-sec-bridge', kind: 'security', label: 'CAMERAS', roomId: 'bridge', x: 1755, y: 365 },
-  { id: 'con-admin-bridge', kind: 'admin', label: 'SENSORS', roomId: 'bridge', x: 1900, y: 392 },
+  { id: 'con-admin-bridge', kind: 'admin', label: 'SENSORS', roomId: 'bridge', x: 1900, y: 404 },
 ];
 
 export const WALKABLE_RECTS: readonly Rect[] = [
@@ -237,8 +237,8 @@ export const SABOTAGES: Record<'lights' | 'reactor' | 'comms', SabotageDef> = {
     id: 'comms',
     label: 'COMMS DOWN',
     fixRoomId: 'bridge',
-    fixX: 1860,
-    fixY: 190,
+    fixX: 1872,
+    fixY: 196,
     kind: 'signal',
   },
 };
@@ -373,54 +373,76 @@ export function isGridWalkable(col: number, row: number): boolean {
     for (let c = 0; c < GRID_COLS; c++) {
       const cx = c * GRID_SIZE + GRID_SIZE / 2;
       const cy = r * GRID_SIZE + GRID_SIZE / 2;
-      WALK_GRID[r * GRID_COLS + c] = isPointWalkable(cx, cy, 14) ? 1 : 0;
+      WALK_GRID[r * GRID_COLS + c] = isPointWalkable(cx, cy, PLAYER_RADIUS) ? 1 : 0;
+    }
+  }
+
+  // Extract wall segments on a fine 10px mask using half-open bounds so every
+  // segment aligns exactly with rendered room and corridor boundaries.
+  const WALL_GRID = 10;
+  const wallCols = Math.ceil(WORLD_W / WALL_GRID);
+  const wallRows = Math.ceil(WORLD_H / WALL_GRID);
+  const floorMask = new Uint8Array(wallCols * wallRows);
+  for (let i = 0; i < WALKABLE_RECTS.length; i++) {
+    const rect = WALKABLE_RECTS[i];
+    const c0 = Math.max(0, Math.floor(rect.x / WALL_GRID));
+    const c1 = Math.min(wallCols, Math.ceil((rect.x + rect.w) / WALL_GRID));
+    const r0 = Math.max(0, Math.floor(rect.y / WALL_GRID));
+    const r1 = Math.min(wallRows, Math.ceil((rect.y + rect.h) / WALL_GRID));
+    for (let r = r0; r < r1; r++) {
+      const cy = r * WALL_GRID + WALL_GRID * 0.5;
+      if (cy < rect.y || cy >= rect.y + rect.h) continue;
+      for (let c = c0; c < c1; c++) {
+        const cx = c * WALL_GRID + WALL_GRID * 0.5;
+        if (cx >= rect.x && cx < rect.x + rect.w) {
+          floorMask[r * wallCols + c] = 1;
+        }
+      }
     }
   }
 
   const isFloorCell = (c: number, r: number): boolean => {
-    if (c < 0 || r < 0 || c >= GRID_COLS || r >= GRID_ROWS) return false;
-    const cx = c * GRID_SIZE + GRID_SIZE / 2;
-    const cy = r * GRID_SIZE + GRID_SIZE / 2;
-    return isPointInFloor(cx, cy);
+    if (c < 0 || r < 0 || c >= wallCols || r >= wallRows) return false;
+    return floorMask[r * wallCols + c] === 1;
   };
 
-  for (let r = 0; r <= GRID_ROWS; r++) {
+  for (let r = 0; r <= wallRows; r++) {
     let startTop = -1;
     let startBot = -1;
-    for (let c = 0; c <= GRID_COLS; c++) {
+    for (let c = 0; c <= wallCols; c++) {
       const above = isFloorCell(c, r - 1);
       const below = isFloorCell(c, r);
       const topEdge = above && !below;
       const botEdge = !above && below;
       if (topEdge && startTop === -1) startTop = c;
       if (!topEdge && startTop !== -1) {
-        WALL_SEGMENTS.push({ x1: startTop * GRID_SIZE, y1: r * GRID_SIZE, x2: c * GRID_SIZE, y2: r * GRID_SIZE });
+        WALL_SEGMENTS.push({ x1: startTop * WALL_GRID, y1: r * WALL_GRID, x2: c * WALL_GRID, y2: r * WALL_GRID });
         startTop = -1;
       }
       if (botEdge && startBot === -1) startBot = c;
       if (!botEdge && startBot !== -1) {
-        WALL_SEGMENTS.push({ x1: startBot * GRID_SIZE, y1: r * GRID_SIZE, x2: c * GRID_SIZE, y2: r * GRID_SIZE });
+        WALL_SEGMENTS.push({ x1: startBot * WALL_GRID, y1: r * WALL_GRID, x2: c * WALL_GRID, y2: r * WALL_GRID });
         startBot = -1;
       }
     }
   }
 
-  for (let c = 0; c <= GRID_COLS; c++) {
+  for (let c = 0; c <= wallCols; c++) {
     let startLeft = -1;
     let startRight = -1;
-    for (let r = 0; r <= GRID_ROWS; r++) {
+    for (let r = 0; r <= wallRows; r++) {
       const left = isFloorCell(c - 1, r);
       const right = isFloorCell(c, r);
       const leftEdge = left && !right;
       const rightEdge = !left && right;
       if (leftEdge && startLeft === -1) startLeft = r;
       if (!leftEdge && startLeft !== -1) {
-        WALL_SEGMENTS.push({ x1: c * GRID_SIZE, y1: startLeft * GRID_SIZE, x2: c * GRID_SIZE, y2: r * GRID_SIZE });
+        WALL_SEGMENTS.push({ x1: c * WALL_GRID, y1: startLeft * WALL_GRID, x2: c * WALL_GRID, y2: r * WALL_GRID });
         startLeft = -1;
       }
       if (rightEdge && startRight === -1) startRight = r;
       if (!rightEdge && startRight !== -1) {
-        WALL_SEGMENTS.push({ x1: c * GRID_SIZE, y1: startRight * GRID_SIZE, x2: c * GRID_SIZE, y2: r * GRID_SIZE });
+        WALL_SEGMENTS.push({ x1: c * WALL_GRID, y1: startRight * WALL_GRID, x2: c * WALL_GRID, y2: r * WALL_GRID });
         startRight = -1;
       }
     }

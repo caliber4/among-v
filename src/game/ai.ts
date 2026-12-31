@@ -18,6 +18,7 @@ interface BotMemory {
   suspicion: Map<string, number>;
   trust: Map<string, number>;
   seenNearBody: Map<string, number>;
+  seenBodySightings: Set<string>;
   sawVenting: Set<string>;
   verifiedVisual: Set<string>;
   lastSawPlayer: Map<string, Sighting>;
@@ -26,8 +27,17 @@ interface BotMemory {
   chatScheduledAt: number;
   hasChatted: boolean;
   stuckTimer: number;
+  ventElapsed: number;
+  ventTraveled: boolean;
   lastX: number;
   lastY: number;
+}
+
+const SUSPICION_MIN = -10;
+const SUSPICION_MAX = 12;
+
+function clampSuspicion(v: number): number {
+  return Math.max(SUSPICION_MIN, Math.min(SUSPICION_MAX, v));
 }
 
 /**
@@ -54,6 +64,7 @@ export class BotAIController {
         suspicion: new Map(),
         trust: new Map(),
         seenNearBody: new Map(),
+        seenBodySightings: new Set(),
         sawVenting: new Set(),
         verifiedVisual: new Set(),
         lastSawPlayer: new Map(),
@@ -62,6 +73,8 @@ export class BotAIController {
         chatScheduledAt: 0,
         hasChatted: false,
         stuckTimer: 0,
+        ventElapsed: 0,
+        ventTraveled: false,
         lastX: 0,
         lastY: 0,
       };
@@ -77,9 +90,10 @@ export class BotAIController {
       const dist = Math.hypot(p.x - venter.x, p.y - venter.y);
       if (dist < 350 && hasLineOfSight(p.x, p.y, venter.x, venter.y, engine.doors)) {
         const mem = this.getMem(p.id);
-        if (!mem.sawVenting.has(venter.id)) {
-          mem.sawVenting.add(venter.id);
-          mem.suspicion.set(venter.id, (mem.suspicion.get(venter.id) ?? 0) + 5.5);
+        const apparentId = venter.disguisePlayerId ?? venter.id;
+        if (!mem.sawVenting.has(apparentId)) {
+          mem.sawVenting.add(apparentId);
+          mem.suspicion.set(apparentId, clampSuspicion((mem.suspicion.get(apparentId) ?? 0) + 5.5));
         }
       }
     }
@@ -96,18 +110,31 @@ export class BotAIController {
     }
   }
 
-  prepareMeeting(engine: GameEngine): void {
+  prepareMeeting(engine: GameEngine, delayMs = 0): void {
     const now = performance.now();
+    const safeDelay = Math.max(0, Number.isFinite(delayMs) ? delayMs : 0);
     const discMs = engine.settings.discussionTime * 1000;
     const voteWindow = Math.max(7000, Math.min(20000, engine.settings.votingTime * 500));
+    const isBodyMeeting = engine.meeting?.reason === 'body';
     for (const p of engine.players) {
       if (!p.isBot || !p.alive) continue;
       const mem = this.getMem(p.id);
       mem.path = [];
       mem.actionTimer = 0;
+      mem.ventElapsed = 0;
+      mem.ventTraveled = false;
+      mem.seenBodySightings.clear();
+      if (!isBodyMeeting) {
+        mem.seenNearBody.clear();
+      }
+      for (const [id, s] of mem.lastSawPlayer.entries()) {
+        if (now - s.time > 45000) {
+          mem.lastSawPlayer.delete(id);
+        }
+      }
       mem.hasChatted = false;
-      mem.chatScheduledAt = now + 1100 + Math.random() * Math.max(2400, discMs * 0.72 + 2400);
-      mem.voteScheduledAt = now + discMs + 1200 + Math.random() * voteWindow;
+      mem.chatScheduledAt = now + safeDelay + 1100 + Math.random() * Math.max(2400, discMs * 0.72 + 2400);
+      mem.voteScheduledAt = now + safeDelay + discMs + 1200 + Math.random() * voteWindow;
     }
   }
 
@@ -129,7 +156,7 @@ export class BotAIController {
       if (room) mem.myLastRoom = room.name;
 
       if (bot.role === 'CREW') {
-        this.observeWorld(bot, mem, engine);
+        this.observeWorld(bot, mem, engine, dt);
         const body = engine.bodies.find(
           (b) => Math.hypot(b.x - bot.x, b.y - bot.y) < 260 && hasLineOfSight(bot.x, bot.y, b.x, b.y, engine.doors)
         );
@@ -140,10 +167,21 @@ export class BotAIController {
       }
 
       if (bot.inVentId) {
+        mem.ventElapsed += dt;
         mem.actionTimer -= dt;
+        if (bot.role === 'IMPOSTOR' && !mem.ventTraveled && mem.ventElapsed >= 0.35) {
+          const curVent = VENTS.find((v) => v.id === bot.inVentId);
+          if (curVent && curVent.linksTo.length > 0) {
+            const destId = curVent.linksTo[Math.floor(Math.random() * curVent.linksTo.length)];
+            engine.travelVent(bot, destId);
+          }
+          mem.ventTraveled = true;
+        }
         if (mem.actionTimer <= 0) {
           engine.toggleVent(bot, bot.inVentId);
           mem.actionTimer = 0.5;
+          mem.ventElapsed = 0;
+          mem.ventTraveled = false;
         }
         continue;
       }
@@ -245,8 +283,12 @@ export class BotAIController {
     }
   }
 
-  private observeWorld(bot: Player, mem: BotMemory, engine: GameEngine): void {
+  private observeWorld(bot: Player, mem: BotMemory, engine: GameEngine, dt = 1 / 60): void {
     const now = performance.now();
+    const safeDt = Math.max(0, Number.isFinite(dt) ? dt : 1 / 60);
+    if (engine.bodies.length === 0 && mem.seenNearBody.size > 0) {
+      mem.seenNearBody.clear();
+    }
     const vision = (engine.sabotage?.id === 'lights' ? 200 : 350) * engine.settings.visionMultiplier;
     for (const other of engine.players) {
       if (other.id === bot.id || !other.alive) continue;
@@ -260,13 +302,17 @@ export class BotAIController {
 
       // Buddy trust builds slowly when walking peacefully together
       if (engine.bodies.length === 0 && d < 180) {
-        mem.trust.set(apparentId, Math.min(3, (mem.trust.get(apparentId) ?? 0) + 0.01));
+        mem.trust.set(apparentId, Math.min(3, (mem.trust.get(apparentId) ?? 0) + 0.6 * safeDt));
       }
 
       for (const body of engine.bodies) {
         if (Math.hypot(other.x - body.x, other.y - body.y) < 175) {
-          mem.seenNearBody.set(apparentId, (mem.seenNearBody.get(apparentId) ?? 0) + 1);
-          mem.suspicion.set(apparentId, (mem.suspicion.get(apparentId) ?? 0) + 2.8);
+          const sightingKey = `${body.id}:${apparentId}`;
+          if (!mem.seenBodySightings.has(sightingKey)) {
+            mem.seenBodySightings.add(sightingKey);
+            mem.seenNearBody.set(apparentId, (mem.seenNearBody.get(apparentId) ?? 0) + 1);
+            mem.suspicion.set(apparentId, clampSuspicion((mem.suspicion.get(apparentId) ?? 0) + 2.8));
+          }
         }
       }
     }
@@ -302,11 +348,12 @@ export class BotAIController {
       }
       if (witnesses === 0 || (witnesses === 1 && Math.random() < 0.12)) {
         engine.tryEliminate(bot, avail.eliminateTarget);
-        const nearVent = VENTS.find((v) => Math.hypot(v.x - bot.x, v.y - bot.y) < 230);
-        if (nearVent && Math.random() < 0.65) {
-          const destId = nearVent.linksTo[Math.floor(Math.random() * nearVent.linksTo.length)];
-          engine.toggleVent(bot, nearVent.id);
-          engine.travelVent(bot, destId);
+        const nearVent = VENTS.find(
+          (v) => Math.hypot(v.x - bot.x, v.y - bot.y) <= 90 && hasLineOfSight(bot.x, bot.y, v.x, v.y, engine.doors)
+        );
+        if (nearVent && Math.random() < 0.65 && engine.toggleVent(bot, nearVent.id)) {
+          mem.ventElapsed = 0;
+          mem.ventTraveled = false;
           mem.actionTimer = 1.4;
         } else {
           const farRoom = ROOMS[Math.floor(Math.random() * ROOMS.length)];
@@ -420,7 +467,7 @@ export class BotAIController {
           return;
         }
       }
-      if (mem.seenNearBody.size > 0) {
+      if (meeting.reason === 'body' && mem.seenNearBody.size > 0) {
         const [targetId] = Array.from(mem.seenNearBody.entries()).sort((a, b) => b[1] - a[1])[0];
         const target = engine.players.find((p) => p.id === targetId && p.alive);
         if (target) {
@@ -507,8 +554,9 @@ export class BotAIController {
       for (const p of alive) {
         let s = (mem.suspicion.get(p.id) ?? 0) - (mem.trust.get(p.id) ?? 0) * 0.8 + Math.random() * 0.55;
         if (mem.verifiedVisual.has(p.id)) s -= 4;
-        if (msgText.includes(`${p.name.toLowerCase()} use a vent`)) s += 2.2;
-        if (msgText.includes(`${p.name.toLowerCase()} was right near`)) s += 1.4;
+        const escName = p.name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (new RegExp(`\\b${escName} use a vent\\b`).test(msgText)) s += 2.2;
+        if (new RegExp(`\\b${escName} was right near\\b`).test(msgText)) s += 1.4;
         if (s > bestScore) {
           bestScore = s;
           bestId = p.id;

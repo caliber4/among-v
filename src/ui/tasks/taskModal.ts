@@ -69,11 +69,14 @@ export class TaskModal {
     }, 500);
     this.timeoutId = window.setTimeout(() => this.close(), TASK_TIMEOUT_MS);
 
+    let completed = false;
     this.activeTask = mountMiniTask(kind, this.bodyEl, {
       onTick: cb.onTick,
       onSnap: cb.onSnap,
       onError: cb.onError,
       onComplete: () => {
+        if (completed || !this.isOpenFlag) return;
+        completed = true;
         if (this.timeoutId !== null) {
           window.clearTimeout(this.timeoutId);
           this.timeoutId = null;
@@ -84,7 +87,12 @@ export class TaskModal {
         }
         this.stampEl.classList.remove('hidden');
         cb.onComplete();
-        this.timeoutId = window.setTimeout(() => this.close(), 420);
+        if (this.timeoutId !== null) {
+          window.clearTimeout(this.timeoutId);
+        }
+        if (this.isOpenFlag) {
+          this.timeoutId = window.setTimeout(() => this.close(), 420);
+        }
       },
     });
   }

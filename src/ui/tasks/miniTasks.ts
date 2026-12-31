@@ -64,6 +64,10 @@ function createWiresTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTas
   const rightOrder = shuffle(colors);
   const connected = new Map<string, number>();
   let draggingLeft: number | null = null;
+  let activePointerId: number | null = null;
+  let downX = 0;
+  let downY = 0;
+  let dragMoved = false;
   let lastDragEndAt = 0;
   let dragX = 0;
   let dragY = 0;
@@ -120,11 +124,17 @@ function createWiresTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTas
 
   const onDown = (e: PointerEvent) => {
     if (done) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (activePointerId !== null) return;
     const btn = (e.target as HTMLElement).closest('.wire-node[data-side="L"]') as HTMLElement | null;
     if (!btn) return;
     const idx = Number(btn.dataset.idx);
     if (connected.has(colors[idx].id)) return;
     e.preventDefault();
+    activePointerId = e.pointerId;
+    downX = e.clientX;
+    downY = e.clientY;
+    dragMoved = false;
     draggingLeft = idx;
     [dragX, dragY] = toSvgCoords(e);
     cb.onTick();
@@ -132,31 +142,43 @@ function createWiresTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTas
   };
 
   const onMove = (e: PointerEvent) => {
-    if (draggingLeft === null) return;
+    if (draggingLeft === null || e.pointerId !== activePointerId) return;
+    if (!dragMoved && Math.hypot(e.clientX - downX, e.clientY - downY) > 6) {
+      dragMoved = true;
+    }
     [dragX, dragY] = toSvgCoords(e);
     renderLines();
   };
 
   const onUp = (e: PointerEvent) => {
-    if (draggingLeft === null) return;
-    const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.wire-node[data-side="R"]') as HTMLElement | null;
-    if (el) {
-      const rIdx = Number(el.dataset.idx);
-      const lColor = colors[draggingLeft];
-      if (rightOrder[rIdx].id === lColor.id) {
-        connected.set(lColor.id, rIdx);
-        sparkAt(el);
-        (cb.onSnap ?? cb.onTick)();
-        if (connected.size === colors.length && !done) {
-          done = true;
-          cb.onComplete();
+    if (draggingLeft === null || e.pointerId !== activePointerId) return;
+    const wasDrag = dragMoved;
+    if (wasDrag) {
+      const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.wire-node[data-side="R"]') as HTMLElement | null;
+      if (el) {
+        const rIdx = Number(el.dataset.idx);
+        const lColor = colors[draggingLeft];
+        if (rightOrder[rIdx].id === lColor.id) {
+          connected.set(lColor.id, rIdx);
+          if (selectedLeft === draggingLeft) {
+            selectedLeft = null;
+            container.querySelectorAll('.wire-node').forEach((n) => n.classList.remove('selected'));
+          }
+          sparkAt(el);
+          (cb.onSnap ?? cb.onTick)();
+          if (connected.size === colors.length && !done) {
+            done = true;
+            cb.onComplete();
+          }
+        } else {
+          cb.onError();
         }
-      } else {
-        cb.onError();
       }
+      lastDragEndAt = performance.now();
     }
     draggingLeft = null;
-    lastDragEndAt = performance.now();
+    activePointerId = null;
+    dragMoved = false;
     renderLines();
   };
 
@@ -194,10 +216,12 @@ function createWiresTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTas
     }
   };
 
-  const onCancel = () => {
-    if (draggingLeft === null) return;
+  const onCancel = (e: PointerEvent) => {
+    if (draggingLeft === null || e.pointerId !== activePointerId) return;
+    if (dragMoved) lastDragEndAt = performance.now();
     draggingLeft = null;
-    lastDragEndAt = performance.now();
+    activePointerId = null;
+    dragMoved = false;
     renderLines();
   };
 
@@ -330,7 +354,8 @@ function createDialTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTask
 
   const onLock = () => {
     if (done) return;
-    const hit = angle >= targetStart - 6 && angle <= targetStart + targetSpan + 6;
+    const delta = (angle - targetStart + 360) % 360;
+    const hit = delta <= targetSpan + 6 || delta >= 354;
     if (hit) {
       pips[locks]?.classList.add('pip-on');
       locks++;
@@ -457,6 +482,8 @@ function createSwitchesTask(container: HTMLElement, cb: MiniTaskCallbacks): Mini
 function createFuelTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTaskInstance {
   let level = 0;
   let holding = false;
+  let activePointerId: number | null = null;
+  let keyHolding = false;
   let rafId: number | null = null;
   let last = performance.now();
   let done = false;
@@ -487,10 +514,12 @@ function createFuelTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTask
       level = Math.min(100, level + dt * 54);
       fill.style.height = `${level}%`;
       readout.textContent = `${Math.round(level)}%`;
-      if (level >= 84) fill.classList.add('ready');
+      if (level >= 82) fill.classList.add('ready');
       if (level >= 100) {
         done = true;
         holding = false;
+        activePointerId = null;
+        keyHolding = false;
         cb.onComplete();
         return;
       }
@@ -500,31 +529,78 @@ function createFuelTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTask
   };
   rafId = window.requestAnimationFrame(update);
 
+  const finishIfReady = () => {
+    if (holding && level >= 82 && !done) {
+      done = true;
+      holding = false;
+      activePointerId = null;
+      keyHolding = false;
+      cb.onComplete();
+    }
+  };
+
   const startHold = (e: PointerEvent) => {
     if (done) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (activePointerId !== null) return;
     e.preventDefault();
+    activePointerId = e.pointerId;
     holding = true;
     cb.onTick();
   };
-  const endHold = () => {
-    if (holding && level >= 82) {
-      done = true;
-      cb.onComplete();
+  const endPointer = (e: PointerEvent) => {
+    if (activePointerId === null || e.pointerId !== activePointerId) return;
+    activePointerId = null;
+    if (!keyHolding) {
+      finishIfReady();
+      holding = false;
     }
-    holding = false;
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (done || e.repeat) return;
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      if (!keyHolding) {
+        keyHolding = true;
+        holding = true;
+        cb.onTick();
+      }
+    }
+  };
+  const onKeyUp = (e: KeyboardEvent) => {
+    if (done) return;
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      if (!keyHolding) return;
+      keyHolding = false;
+      if (activePointerId === null) {
+        finishIfReady();
+        holding = false;
+      }
+    }
+  };
+  const onBlur = () => {
+    keyHolding = false;
+    if (activePointerId === null) holding = false;
   };
 
   btn.addEventListener('pointerdown', startHold);
-  window.addEventListener('pointerup', endHold);
-  window.addEventListener('pointercancel', endHold);
+  btn.addEventListener('keydown', onKeyDown);
+  btn.addEventListener('keyup', onKeyUp);
+  btn.addEventListener('blur', onBlur);
+  window.addEventListener('pointerup', endPointer);
+  window.addEventListener('pointercancel', endPointer);
 
   return {
     destroy: () => {
       done = true;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       btn.removeEventListener('pointerdown', startHold);
-      window.removeEventListener('pointerup', endHold);
-      window.removeEventListener('pointercancel', endHold);
+      btn.removeEventListener('keydown', onKeyDown);
+      btn.removeEventListener('keyup', onKeyUp);
+      btn.removeEventListener('blur', onBlur);
+      window.removeEventListener('pointerup', endPointer);
+      window.removeEventListener('pointercancel', endPointer);
     },
   };
 }
@@ -532,6 +608,9 @@ function createFuelTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTask
 /* 7. Keycard swipe with realistic speed feedback & spring bounce */
 function createKeycardTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTaskInstance {
   let dragging = false;
+  let activePointerId: number | null = null;
+  let keyActive = false;
+  let keyPx = 0;
   let startX = 0;
   let startTime = 0;
   let progress = 0;
@@ -553,8 +632,10 @@ function createKeycardTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniT
   const reader = container.querySelector('.card-reader') as HTMLElement;
   const status = container.querySelector('[data-status]') as HTMLElement;
 
+  const getMaxPx = () => Math.max(120, reader.clientWidth - card.clientWidth - 20);
+
   const setX = (px: number) => {
-    const maxPx = Math.max(120, reader.clientWidth - card.clientWidth - 20);
+    const maxPx = getMaxPx();
     const clamped = Math.max(0, Math.min(maxPx, px));
     card.style.transform = `translateX(${clamped}px)`;
     progress = clamped / maxPx;
@@ -562,6 +643,8 @@ function createKeycardTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniT
   };
 
   const resetCard = (msg: string, isErr: boolean) => {
+    keyActive = false;
+    keyPx = 0;
     status.textContent = msg;
     status.classList.toggle('status-err', isErr);
     card.style.transition = 'transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1)';
@@ -569,30 +652,14 @@ function createKeycardTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniT
     if (isErr) cb.onError();
   };
 
-  const onDown = (e: PointerEvent) => {
-    if (done) return;
-    e.preventDefault();
-    dragging = true;
-    card.style.transition = 'none';
-    startX = e.clientX;
-    startTime = performance.now();
-    cb.onTick();
-  };
-
-  const onMove = (e: PointerEvent) => {
-    if (!dragging || done) return;
-    setX(e.clientX - startX);
-  };
-
-  const onUp = () => {
-    if (!dragging || done) return;
-    dragging = false;
+  const evaluateSwipe = () => {
     const elapsed = performance.now() - startTime;
     if (progress < 0.85) resetCard('Incomplete read. Swipe all the way.', true);
     else if (elapsed < 220) resetCard('Too fast! Swipe smoothly.', true);
     else if (elapsed > 1950) resetCard('Too slow! Keep moving.', true);
     else {
       done = true;
+      keyActive = false;
       status.textContent = 'ACCESS GRANTED';
       status.classList.remove('status-err');
       status.classList.add('status-ok');
@@ -601,21 +668,71 @@ function createKeycardTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniT
     }
   };
 
-  const onKey = (e: KeyboardEvent) => {
+  const onDown = (e: PointerEvent) => {
     if (done) return;
-    if (e.key === 'Enter' || e.key === ' ') {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (activePointerId !== null) return;
+    e.preventDefault();
+    activePointerId = e.pointerId;
+    keyActive = false;
+    keyPx = 0;
+    dragging = true;
+    card.style.transition = 'none';
+    startX = e.clientX;
+    startTime = performance.now();
+    cb.onTick();
+  };
+
+  const onMove = (e: PointerEvent) => {
+    if (!dragging || done || e.pointerId !== activePointerId) return;
+    setX(e.clientX - startX);
+  };
+
+  const onUp = (e: PointerEvent) => {
+    if (!dragging || done || e.pointerId !== activePointerId) return;
+    dragging = false;
+    activePointerId = null;
+    evaluateSwipe();
+  };
+
+  const onKey = (e: KeyboardEvent) => {
+    if (done || dragging) return;
+    if (e.key === 'ArrowRight') {
       e.preventDefault();
-      done = true;
-      setX(999);
-      status.textContent = 'ACCESS GRANTED';
-      status.classList.add('status-ok');
-      cb.onComplete();
+      const maxPx = getMaxPx();
+      if (!keyActive) {
+        keyActive = true;
+        keyPx = 0;
+        startTime = performance.now();
+        card.style.transition = 'transform 80ms linear';
+        cb.onTick();
+      }
+      keyPx = Math.min(maxPx, keyPx + maxPx * 0.14);
+      setX(keyPx);
+      if (progress >= 0.98) {
+        evaluateSwipe();
+      }
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (!keyActive) return;
+      const maxPx = getMaxPx();
+      keyPx = Math.max(0, keyPx - maxPx * 0.14);
+      setX(keyPx);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (keyActive && progress > 0) {
+        evaluateSwipe();
+      } else {
+        status.textContent = 'Swipe across or press Right Arrow steadily.';
+        status.classList.remove('status-err');
+      }
     }
   };
 
-  const onCancel = () => {
-    if (!dragging || done) return;
+  const onCancel = (e: PointerEvent) => {
+    if (!dragging || done || e.pointerId !== activePointerId) return;
     dragging = false;
+    activePointerId = null;
     resetCard('Swipe cancelled. Try again.', false);
   };
 
@@ -666,11 +783,14 @@ function createMeteorsTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniT
     btn.className = 'meteor-rock';
     btn.setAttribute('aria-label', 'Destroy meteor');
     btn.innerHTML = `<svg viewBox="0 0 36 36" width="32" height="32" aria-hidden="true"><polygon points="18,2 30,9 34,22 24,33 10,32 3,20 7,8" fill="#ea580c" stroke="#fef08a" stroke-width="2.2"/><circle cx="14" cy="14" r="4" fill="#9a3412"/><circle cx="23" cy="21" r="3" fill="#9a3412"/></svg>`;
-    const side = Math.random() < 0.5 ? 0 : 1;
-    const x = side === 0 ? 12 : 88;
-    const y = 18 + Math.random() * 64;
-    const vx = (side === 0 ? 1 : -1) * (12 + Math.random() * 14);
-    const vy = (Math.random() - 0.5) * 14;
+    const spawnAngle = Math.random() * Math.PI * 2;
+    const spawnR = 22 + Math.random() * 14;
+    const x = 50 + Math.cos(spawnAngle) * spawnR;
+    const y = 50 + Math.sin(spawnAngle) * spawnR;
+    const moveAngle = spawnAngle + Math.PI + (Math.random() - 0.5) * 1.1;
+    const speed = 13 + Math.random() * 13;
+    const vx = Math.cos(moveAngle) * speed;
+    const vy = Math.sin(moveAngle) * speed;
     btn.style.left = `${x}%`;
     btn.style.top = `${y}%`;
     scope.appendChild(btn);
@@ -708,8 +828,20 @@ function createMeteorsTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniT
     for (const r of rocks) {
       r.x += r.vx * dt;
       r.y += r.vy * dt;
-      if (r.x < 8 || r.x > 92) r.vx *= -1;
-      if (r.y < 14 || r.y > 86) r.vy *= -1;
+      const dx = r.x - 50;
+      const dy = r.y - 50;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= 40) {
+        const nx = dx / dist;
+        const ny = dy / dist;
+        const dot = r.vx * nx + r.vy * ny;
+        if (dot > 0) {
+          r.vx -= 2 * dot * nx;
+          r.vy -= 2 * dot * ny;
+        }
+        r.x = 50 + nx * 40;
+        r.y = 50 + ny * 40;
+      }
       r.el.style.left = `${r.x}%`;
       r.el.style.top = `${r.y}%`;
     }

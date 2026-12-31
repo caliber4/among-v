@@ -124,25 +124,25 @@ export function quickIconSvg(id: QuickIconId, size = 18): string {
 function emblemPath(emblem: SuitEmblem, fill: string): string {
   switch (emblem) {
     case 'triangle':
-      return `<polygon points="19,29.5 23.5,36.5 14.5,36.5" fill="${fill}"/>`;
+      return `<polygon points="26,29.5 30.5,36.5 21.5,36.5" fill="${fill}"/>`;
     case 'diamond':
-      return `<polygon points="19,28.5 23.5,33 19,37.5 14.5,33" fill="${fill}"/>`;
+      return `<polygon points="26,28.5 30.5,33 26,37.5 21.5,33" fill="${fill}"/>`;
     case 'circle':
-      return `<circle cx="19" cy="33" r="3.6" fill="${fill}"/>`;
+      return `<circle cx="26" cy="33" r="3.6" fill="${fill}"/>`;
     case 'square':
-      return `<rect x="15.5" y="29.5" width="7" height="7" fill="${fill}"/>`;
+      return `<rect x="22.5" y="29.5" width="7" height="7" fill="${fill}"/>`;
     case 'star':
-      return `<polygon points="19,28.5 20.5,31.7 23.8,32 21.2,34.2 22,37.5 19,35.6 16,37.5 16.8,34.2 14.2,32 17.5,31.7" fill="${fill}"/>`;
+      return `<polygon points="26,28.5 27.5,31.7 30.8,32 28.2,34.2 29,37.5 26,35.6 23,37.5 23.8,34.2 21.2,32 24.5,31.7" fill="${fill}"/>`;
     case 'hexagon':
-      return `<polygon points="19,28.5 23,30.8 23,35.2 19,37.5 15,35.2 15,30.8" fill="${fill}"/>`;
+      return `<polygon points="26,28.5 30,30.8 30,35.2 26,37.5 22,35.2 22,30.8" fill="${fill}"/>`;
     case 'cross':
-      return `<path d="M17.5 29h3v2.5H23v3h-2.5V37h-3v-2.5H15v-3h2.5z" fill="${fill}"/>`;
+      return `<path d="M24.5 29h3v2.5H30v3h-2.5V37h-3v-2.5H22v-3h2.5z" fill="${fill}"/>`;
     case 'ring':
-      return `<circle cx="19" cy="33" r="3.3" fill="none" stroke="${fill}" stroke-width="2"/>`;
+      return `<circle cx="26" cy="33" r="3.3" fill="none" stroke="${fill}" stroke-width="2"/>`;
     case 'chevron':
-      return `<polyline points="15.5,35 19,30.5 22.5,35" fill="none" stroke="${fill}" stroke-width="2.2" stroke-linecap="round"/>`;
+      return `<polyline points="22.5,35 26,30.5 29.5,35" fill="none" stroke="${fill}" stroke-width="2.2" stroke-linecap="round"/>`;
     case 'bars':
-      return `<rect x="15.5" y="30.5" width="7" height="1.9" fill="${fill}"/><rect x="15.5" y="34" width="7" height="1.9" fill="${fill}"/>`;
+      return `<rect x="22.5" y="30.5" width="7" height="1.9" fill="${fill}"/><rect x="22.5" y="34" width="7" height="1.9" fill="${fill}"/>`;
   }
 }
 
@@ -206,7 +206,7 @@ export function suitPortraitSvg(
     <rect x="24.5" y="21.5" width="8" height="2.8" rx="1.4" fill="${vt.top}"/>
     <circle cx="35.5" cy="23.5" r="1.4" fill="#ffffff"/>
     <circle cx="15" cy="35" r="3.8" fill="${s.body}" stroke="#090f1a" stroke-width="2.2"/>
-    ${emblemColor ? emblemPath(s.emblem, emblemColor) : ''}
+    ${emblemPath(s.emblem, emblemColor)}
     ${acc}
   </svg>`;
 }

@@ -7,7 +7,7 @@ Track every external service or deployment configuration outside this repository
 
 ## Free4Talk External App Store (Primary Target)
 - [x] Built-in `postMessage` adapter (`src/net/free4talk.ts`), `MINIMIZED` audio mute, profile iframes, and `48x48` `public/icon.png` (`2026-12-31`).
-- [ ] Publish `dist/` to a public GitHub Pages repo (`https://<user>.github.io/<repo>/<path>/`) — Vercel/Netlify/ngrok are not supported by Free4Talk.
+- [x] Publish `dist/` to a public GitHub Pages repo (`https://caliber4.github.io/among-v/`) via GitHub Actions `pages.yml` (`2026-12-31`).
 - [ ] Test in a live room with `?app-store-dev=true` and submit publishing email per `docs/FREE4TALK_PUBLISH.md`.
 
 ## Optional Standalone Multiplayer Server (`server/index.mjs`)

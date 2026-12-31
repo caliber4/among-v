@@ -84,7 +84,7 @@ export class MultiplayerClient {
       this.ws = ws;
 
       ws.onopen = () => {
-        this.retryCount = 0;
+        if (this.ws !== ws) return;
         ws.send(
           JSON.stringify({
             type: action === 'host' ? 'create_room' : 'join_room',
@@ -100,13 +100,14 @@ export class MultiplayerClient {
         );
         ws.send(JSON.stringify({ type: 'ping', t: Date.now() }));
         this.heartbeatId = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
+          if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping', t: Date.now() }));
           }
         }, 8000);
       };
 
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
         try {
           const msg = JSON.parse(String(ev.data)) as {
             type: string;
@@ -121,6 +122,7 @@ export class MultiplayerClient {
             return;
           }
           if (msg.type === 'joined' && msg.playerId && msg.snapshot) {
+            this.retryCount = 0;
             this.playerId = msg.playerId;
             this.roomCode = msg.snapshot.code;
             if (msg.token) {
@@ -138,7 +140,11 @@ export class MultiplayerClient {
             this.cb.onSnapshot(msg.snapshot);
           } else if (msg.type === 'error' && msg.message) {
             if (/removed|not found|full|in progress/i.test(msg.message)) {
-              this.intentionalClose = true;
+              this.disconnect(false);
+              this.clearSession();
+              this.cb.onStatus(msg.message);
+              this.cb.onDisconnect();
+              return;
             }
             this.cb.onStatus(msg.message);
           }
@@ -148,12 +154,14 @@ export class MultiplayerClient {
       };
 
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         if (!this.roomCode) {
           this.cb.onStatus('Server offline. Playing local mode.');
         }
       };
 
       ws.onclose = () => {
+        if (this.ws !== ws) return;
         this.cleanupTimers();
         this.ws = null;
         if (!this.intentionalClose && this.lastUrl && this.roomCode && this.retryCount < MAX_RETRIES) {
@@ -176,10 +184,16 @@ export class MultiplayerClient {
           }, delay);
           return;
         }
+        if (!this.intentionalClose) {
+          this.clearSession();
+          this.cb.onStatus('Connection lost. Returned to local mode.');
+        }
         this.cb.onDisconnect();
       };
     } catch {
+      this.clearSession();
       this.cb.onStatus('Unable to reach server. Using local mode.');
+      this.cb.onDisconnect();
     }
   }
 
@@ -287,35 +301,44 @@ export class MultiplayerClient {
     }
   }
 
+  private clearSession(): void {
+    this.roomCode = null;
+    this.playerId = null;
+    this.reconnectToken = null;
+    this.retryCount = 0;
+    this.rttMs = null;
+    try {
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   disconnect(sendLeave = true): void {
     this.intentionalClose = true;
     this.cleanupTimers();
     if (this.ws) {
-      if (sendLeave && this.ws.readyState === WebSocket.OPEN) {
+      const ws = this.ws;
+      this.ws = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      if (sendLeave && ws.readyState === WebSocket.OPEN) {
         try {
-          this.ws.send(JSON.stringify({ type: 'leave_room' }));
+          ws.send(JSON.stringify({ type: 'leave_room' }));
         } catch {
           // Ignore
         }
       }
       try {
-        this.ws.close();
+        ws.close();
       } catch {
         // Ignore
       }
-      this.ws = null;
     }
     if (sendLeave) {
-      this.roomCode = null;
-      this.playerId = null;
-      this.reconnectToken = null;
-      this.retryCount = 0;
-      this.rttMs = null;
-      try {
-        window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-      } catch {
-        // Ignore storage errors
-      }
+      this.clearSession();
     }
   }
 }

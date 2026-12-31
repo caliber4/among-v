@@ -24,13 +24,39 @@ export interface F4TCallbacks {
   onMessage: (from: string, data: unknown) => void;
 }
 
-const PROD_ORIGIN = 'https://www.free4talk.com';
+const PROD_ORIGINS = ['https://www.free4talk.com', 'https://free4talk.com'];
 const DEV_PARENT_ORIGIN = 'http://localhost:6969';
 
+function isLocalDevHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const href = window.location.href;
+  return href.startsWith('http://localhost:3456/') || href.startsWith('http://127.0.0.1:3456/');
+}
+
+function isValidParticipant(value: unknown): value is F4TParticipant {
+  if (!value || typeof value !== 'object') return false;
+  const p = value as { id?: unknown; role?: unknown };
+  return typeof p.id === 'string' && p.id.length > 0 && (p.role === 'OWNER' || p.role === 'GUEST');
+}
+
+function sanitizePx(value: string | undefined, fallback: number): string {
+  const parsed = value !== undefined ? Number.parseFloat(String(value)) : NaN;
+  const px = Math.max(1, Math.round(Number.isFinite(parsed) && parsed > 0 ? parsed : fallback));
+  return `${px}px`;
+}
+
 export function getFree4TalkOrigin(): string {
-  if (typeof window === 'undefined') return PROD_ORIGIN;
-  if (window.location.href.startsWith('http://localhost:3456/')) return DEV_PARENT_ORIGIN;
-  return PROD_ORIGIN;
+  if (typeof window === 'undefined') return PROD_ORIGINS[0];
+  if (isLocalDevHost()) return DEV_PARENT_ORIGIN;
+  if (typeof document !== 'undefined' && document.referrer) {
+    try {
+      const refOrigin = new URL(document.referrer).origin;
+      if (PROD_ORIGINS.includes(refOrigin)) return refOrigin;
+    } catch {
+      // Ignore invalid referrer
+    }
+  }
+  return PROD_ORIGINS[0];
 }
 
 /** Deterministic host election: prefer OWNER, else lexicographically lowest participant ID. */
@@ -72,8 +98,8 @@ export function profileIframeHtml(
     textOverflow: opts.textOverflow ?? 'ellipsis',
     lineHeight: opts.lineHeight ?? (opts.height ?? '18px'),
   });
-  const w = opts.width ?? (type === 'avatar' ? '28px' : '110px');
-  const h = opts.height ?? (type === 'avatar' ? '28px' : '18px');
+  const w = sanitizePx(opts.width, type === 'avatar' ? 28 : 110);
+  const h = sanitizePx(opts.height, type === 'avatar' ? 28 : 18);
   const safeSrc = `${origin}/external-app-client.html?${params.toString()}`
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;');
@@ -81,19 +107,23 @@ export function profileIframeHtml(
 }
 
 export class Free4TalkBridge {
-  private readonly parentOrigin: string;
+  private readonly allowedOrigins: ReadonlySet<string>;
+  private targetOrigin: string;
   private readonly cb: F4TCallbacks;
   private meData: F4TParticipant | null = null;
   private list: F4TParticipant[] = [];
   private displayModeData: F4TDisplayMode = 'NORMAL';
   private initialized = false;
-  private pendingReady = false;
+  private readyReceived = false;
+  private participantListReceived = false;
+  private readyFallbackTimer: number | null = null;
   private readySent = false;
   private disposed = false;
 
   constructor(cb: F4TCallbacks) {
     this.cb = cb;
-    this.parentOrigin = getFree4TalkOrigin();
+    this.allowedOrigins = isLocalDevHost() ? new Set([DEV_PARENT_ORIGIN]) : new Set(PROD_ORIGINS);
+    this.targetOrigin = getFree4TalkOrigin();
   }
 
   get active(): boolean {
@@ -134,7 +164,7 @@ export class Free4TalkBridge {
     window.addEventListener('message', this.handleMessage);
     this.readySent = true;
     try {
-      window.parent.postMessage({ cmd: 'READY' }, this.parentOrigin);
+      window.parent.postMessage({ cmd: 'READY' }, this.targetOrigin);
     } catch {
       // Running inside an unrelated iframe origin; stay in standalone mode
     }
@@ -159,7 +189,7 @@ export class Free4TalkBridge {
   }
 
   private sendMessage(to: string | readonly string[], data: unknown, protocol: 'TCP' | 'UDP'): void {
-    if (!this.initialized || !to) return;
+    if (this.disposed || !this.initialized || !to) return;
     const target = Array.isArray(to) ? to.join('|') : to;
     if (!target) return;
     try {
@@ -170,32 +200,60 @@ export class Free4TalkBridge {
           to: target,
           data,
         },
-        this.parentOrigin
+        this.targetOrigin
       );
     } catch {
       // Ignore postMessage failure if parent closed
     }
   }
 
+  private clearReadyFallback(): void {
+    if (this.readyFallbackTimer !== null) {
+      window.clearTimeout(this.readyFallbackTimer);
+      this.readyFallbackTimer = null;
+    }
+  }
+
+  private finishHandshake(): void {
+    if (this.disposed || this.initialized || !this.meData) return;
+    this.clearReadyFallback();
+    this.initialized = true;
+    this.cb.onReady(this.meData, this.getEffectiveParticipants(), this.displayModeData);
+  }
+
+  private tryCompleteHandshake(): void {
+    if (this.disposed || this.initialized) return;
+    if (this.readyReceived && this.meData) {
+      if (this.participantListReceived) {
+        this.finishHandshake();
+      } else if (this.readyFallbackTimer === null) {
+        this.readyFallbackTimer = window.setTimeout(() => {
+          this.readyFallbackTimer = null;
+          this.finishHandshake();
+        }, 600);
+      }
+    }
+  }
+
   private handleMessage = (event: MessageEvent): void => {
+    if (this.disposed) return;
     if (event.source !== window.parent) return;
-    if (event.origin !== this.parentOrigin) return;
+    if (!this.allowedOrigins.has(event.origin)) return;
     const msg = event.data;
     if (!msg || typeof msg !== 'object') return;
+    this.targetOrigin = event.origin;
 
     const { cmd, data, from } = msg as { cmd?: string; data?: unknown; from?: string };
 
     switch (cmd) {
       case 'ME': {
-        if (data && typeof data === 'object' && 'id' in data && 'role' in data) {
-          this.meData = data as F4TParticipant;
-          if (!this.initialized && this.pendingReady) {
-            this.initialized = true;
-            this.pendingReady = false;
-            this.cb.onReady(this.meData, this.getEffectiveParticipants(), this.displayModeData);
+        if (isValidParticipant(data)) {
+          this.meData = data;
+          if (!this.initialized) {
+            this.tryCompleteHandshake();
           } else {
             const hid = this.hostId;
-            if (this.initialized && hid) {
+            if (hid) {
               this.cb.onParticipantsChange(this.getEffectiveParticipants(), hid);
             }
           }
@@ -204,10 +262,15 @@ export class Free4TalkBridge {
       }
       case 'PARTICIPANT_LIST': {
         if (Array.isArray(data)) {
-          this.list = data as F4TParticipant[];
-          const hid = this.hostId;
-          if (this.initialized && hid) {
-            this.cb.onParticipantsChange(this.getEffectiveParticipants(), hid);
+          this.list = data.filter(isValidParticipant);
+          this.participantListReceived = true;
+          if (!this.initialized) {
+            this.tryCompleteHandshake();
+          } else {
+            const hid = this.hostId;
+            if (hid) {
+              this.cb.onParticipantsChange(this.getEffectiveParticipants(), hid);
+            }
           }
         }
         break;
@@ -221,13 +284,8 @@ export class Free4TalkBridge {
       }
       case 'READY': {
         if (!this.initialized) {
-          if (this.meData) {
-            this.initialized = true;
-            this.pendingReady = false;
-            this.cb.onReady(this.meData, this.getEffectiveParticipants(), this.displayModeData);
-          } else {
-            this.pendingReady = true;
-          }
+          this.readyReceived = true;
+          this.tryCompleteHandshake();
         }
         break;
       }
@@ -243,6 +301,7 @@ export class Free4TalkBridge {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearReadyFallback();
     if (this.readySent) {
       window.removeEventListener('message', this.handleMessage);
     }

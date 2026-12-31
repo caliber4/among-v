@@ -136,6 +136,11 @@ export function getDefaultStats(): CareerStats {
   };
 }
 
+function safeStatNum(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
 export function loadStats(): CareerStats {
   const base = getDefaultStats();
   try {
@@ -143,12 +148,12 @@ export function loadStats(): CareerStats {
     if (!raw) return base;
     const p = JSON.parse(raw) as Partial<CareerStats>;
     return {
-      matches: Math.max(0, Number(p.matches) || 0),
-      crewWins: Math.max(0, Number(p.crewWins) || 0),
-      impWins: Math.max(0, Number(p.impWins) || 0),
-      tasksDone: Math.max(0, Number(p.tasksDone) || 0),
-      currentStreak: Math.max(0, Number(p.currentStreak) || 0),
-      bestStreak: Math.max(0, Number(p.bestStreak) || 0),
+      matches: safeStatNum(p.matches),
+      crewWins: safeStatNum(p.crewWins),
+      impWins: safeStatNum(p.impWins),
+      tasksDone: safeStatNum(p.tasksDone),
+      currentStreak: safeStatNum(p.currentStreak),
+      bestStreak: safeStatNum(p.bestStreak),
     };
   } catch {
     return base;
