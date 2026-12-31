@@ -1,6 +1,31 @@
 // Lightweight offline-first Service Worker for Among V PWA builds.
-const CACHE_NAME = 'among-v-cache-v1';
-const CORE_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'among-v-cache-v3';
+const CORE_ASSETS = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './icon.svg',
+  './icon.png',
+  './sfx/alarm.mp3',
+  './sfx/cam.mp3',
+  './sfx/click.mp3',
+  './sfx/door.mp3',
+  './sfx/eject.mp3',
+  './sfx/elim.mp3',
+  './sfx/error.mp3',
+  './sfx/lose.mp3',
+  './sfx/meeting.mp3',
+  './sfx/pop.mp3',
+  './sfx/snap.mp3',
+  './sfx/step1.mp3',
+  './sfx/step2.mp3',
+  './sfx/task_done.mp3',
+  './sfx/task_open.mp3',
+  './sfx/tick.mp3',
+  './sfx/vent.mp3',
+  './sfx/vote.mp3',
+  './sfx/win.mp3',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -31,7 +56,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((c) => c.put(req, copy));
           return res;
         })
-        .catch(() => caches.match('/index.html'))
+        .catch(() => caches.match('./index.html'))
     );
     return;
   }

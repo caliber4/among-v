@@ -15,6 +15,7 @@ export interface HudCallbacks {
   onToggleMap: () => void;
   onOpenSettings: () => void;
   onToggleMute: () => void;
+  onCycleGhostFollow?: () => void;
   onJoystick: (x: number, y: number) => void;
 }
 
@@ -41,7 +42,12 @@ export class HudOverlay {
   private btnVent: HTMLButtonElement;
   private btnSab: HTMLButtonElement;
   private btnMute: HTMLButtonElement;
-  private roleChip: HTMLElement;
+  private btnFollow: HTMLButtonElement;
+  private aliveChip: HTMLElement;
+  private roleChip: HTMLButtonElement;
+  private roleTipEl: HTMLElement;
+  private taskTitleEl: HTMLElement;
+  private roleTipText = 'Finish your tasks or vote out the Impostor.';
   private elimCdEl: HTMLElement;
   private ventCdEl: HTMLElement;
   private morphCdEl: HTMLElement;
@@ -56,11 +62,11 @@ export class HudOverlay {
   private joyOriginY = 0;
   private cb: HudCallbacks;
   private tasksCollapsed = typeof window !== 'undefined' && window.innerWidth < 760;
-  private radarCollapsed = false;
   private hintStartTime = 0;
   private muted = false;
   private lastTaskKey = '';
   private lastVentKey = '';
+  private lastMorphKey = '';
 
   constructor(parent: HTMLElement, cb: HudCallbacks) {
     this.cb = cb;
@@ -70,7 +76,7 @@ export class HudOverlay {
       <div class="hud-top">
         <div class="task-progress-wrap">
           <div class="task-progress-label">
-            <span>TASKS</span>
+            <span data-task-title>TASKS</span>
             <div class="task-progress-meta">
               <span class="task-frac" data-task-frac>0/0</span>
               <button type="button" class="task-list-toggle" data-toggle-tasks aria-expanded="${!this.tasksCollapsed}">${this.tasksCollapsed ? 'SHOW' : 'HIDE'}</button>
@@ -82,7 +88,14 @@ export class HudOverlay {
         </div>
 
         <div class="hud-top-right">
-          <span class="role-chip" data-role-chip>CREW</span>
+          <span class="alive-chip" data-alive-chip title="Living players">6/6</span>
+          <div class="role-slot">
+            <button type="button" class="role-chip" data-role-chip aria-expanded="false" title="Tap for role goal">
+              <span data-role-text>CREW</span>
+              <em class="role-q" aria-hidden="true">?</em>
+            </button>
+            <div class="role-tip hidden" data-role-tip role="status"></div>
+          </div>
           <button type="button" class="hud-icon-btn" data-mute aria-label="Toggle audio">${iconSvg('soundOn', 20)}</button>
           <button type="button" class="hud-icon-btn" data-map aria-label="Station map">${iconSvg('map', 20)}</button>
           <button type="button" class="hud-icon-btn" data-settings aria-label="Settings">${iconSvg('settings', 20)}</button>
@@ -91,6 +104,7 @@ export class HudOverlay {
 
       <button type="button" class="radar-card" data-radar aria-label="Toggle full map">
         <canvas class="radar-canvas" width="168" height="106"></canvas>
+        <span class="radar-tag">MAP</span>
       </button>
 
       <div class="sabotage-banner hidden" data-sab-banner></div>
@@ -104,8 +118,11 @@ export class HudOverlay {
         </div>
 
         <div class="action-cluster">
+          <button type="button" class="act-btn act-follow hidden" data-follow aria-label="Follow living player">
+            ${iconSvg('eye', 22)}<span data-follow-lbl>FOLLOW</span>
+          </button>
           <button type="button" class="act-btn act-scan hidden" data-scan disabled aria-label="Medic scan">
-            ${iconSvg('shield', 24)}<span>SCAN</span>
+            ${iconSvg('shield', 24)}<span>SCAN</span><kbd class="act-key">F</kbd>
           </button>
           <div class="act-slot">
             <div class="vent-popover hidden" data-morph-menu></div>
@@ -116,28 +133,28 @@ export class HudOverlay {
           <div class="act-slot">
             <div class="vent-popover hidden" data-vent-menu></div>
             <button type="button" class="act-btn act-vent hidden" data-vent disabled aria-label="Vent">
-              ${iconSvg('vent', 26)}<span>VENT</span><em class="cd" data-vent-cd></em>
+              ${iconSvg('vent', 26)}<span>VENT</span><em class="cd" data-vent-cd></em><kbd class="act-key">V</kbd>
             </button>
           </div>
           <div class="act-slot">
             <div class="sab-popover hidden" data-sab-menu>
-              <button type="button" class="sab-choice" data-sab-kind="lights">${iconSvg('bolt', 16)} <span>LIGHTS</span></button>
-              <button type="button" class="sab-choice" data-sab-kind="reactor">${iconSvg('alert', 16)} <span>CORE</span></button>
-              <button type="button" class="sab-choice" data-sab-kind="comms">${iconSvg('chat', 16)} <span>COMMS</span></button>
-              <button type="button" class="sab-choice" data-sab-kind="doors">${iconSvg('shield', 16)} <span>DOORS</span></button>
+              <button type="button" class="sab-choice sab-rich" data-sab-kind="lights">${iconSvg('bolt', 16)}<div><strong>LIGHTS</strong><small>Dim crew view</small></div></button>
+              <button type="button" class="sab-choice sab-rich" data-sab-kind="reactor">${iconSvg('alert', 16)}<div><strong>CORE</strong><small>2-lock timer</small></div></button>
+              <button type="button" class="sab-choice sab-rich" data-sab-kind="comms">${iconSvg('chat', 16)}<div><strong>COMMS</strong><small>Hide cams & bar</small></div></button>
+              <button type="button" class="sab-choice sab-rich" data-sab-kind="doors">${iconSvg('shield', 16)}<div><strong>DOORS</strong><small>Seal halls 10s</small></div></button>
             </div>
             <button type="button" class="act-btn act-sab hidden" data-sab disabled aria-label="Sabotage">
               ${iconSvg('sabotage', 26)}<span class="lbl-full">SABOTAGE</span><span class="lbl-short">SAB</span><em class="cd" data-sab-cd></em>
             </button>
           </div>
           <button type="button" class="act-btn act-elim hidden" data-elim disabled aria-label="Eliminate">
-            ${iconSvg('eliminate', 28)}<span>TAG</span><em class="cd" data-elim-cd></em>
+            ${iconSvg('eliminate', 28)}<span>TAG</span><em class="cd" data-elim-cd></em><kbd class="act-key">Q</kbd>
           </button>
           <button type="button" class="act-btn act-report" data-report disabled aria-label="Report">
-            ${iconSvg('report', 28)}<span>REPORT</span>
+            ${iconSvg('report', 28)}<span>REPORT</span><kbd class="act-key">R</kbd>
           </button>
           <button type="button" class="act-btn act-use" data-use disabled aria-label="Use">
-            ${iconSvg('use', 28)}<span>USE</span>
+            ${iconSvg('use', 28)}<span data-use-lbl>USE</span><kbd class="act-key">SPACE</kbd>
           </button>
         </div>
       </div>
@@ -160,7 +177,11 @@ export class HudOverlay {
     this.btnVent = this.el.querySelector('[data-vent]')!;
     this.btnSab = this.el.querySelector('[data-sab]')!;
     this.btnMute = this.el.querySelector('[data-mute]')!;
+    this.btnFollow = this.el.querySelector('[data-follow]')!;
+    this.aliveChip = this.el.querySelector('[data-alive-chip]')!;
     this.roleChip = this.el.querySelector('[data-role-chip]')!;
+    this.roleTipEl = this.el.querySelector('[data-role-tip]')!;
+    this.taskTitleEl = this.el.querySelector('[data-task-title]')!;
     this.elimCdEl = this.el.querySelector('[data-elim-cd]')!;
     this.ventCdEl = this.el.querySelector('[data-vent-cd]')!;
     this.morphCdEl = this.el.querySelector('[data-morph-cd]')!;
@@ -178,10 +199,18 @@ export class HudOverlay {
     this.btnUse.addEventListener('click', () => this.cb.onUse());
     this.btnReport.addEventListener('click', () => this.cb.onReport());
     this.btnScan.addEventListener('click', () => this.cb.onScan());
+    this.btnFollow.addEventListener('click', () => this.cb.onCycleGhostFollow?.());
     this.btnElim.addEventListener('click', () => this.cb.onEliminate());
+    this.roleChip.addEventListener('click', () => {
+      const hidden = this.roleTipEl.classList.toggle('hidden');
+      this.roleChip.setAttribute('aria-expanded', String(!hidden));
+      if (!hidden) this.roleTipEl.textContent = this.roleTipText;
+    });
     this.btnMorph.addEventListener('click', () => {
       this.sabMenu.classList.add('hidden');
       this.ventMenu.classList.add('hidden');
+      this.roleTipEl.classList.add('hidden');
+      this.roleChip.setAttribute('aria-expanded', 'false');
       this.morphMenu.classList.toggle('hidden');
     });
     this.morphMenu.addEventListener('click', (e) => {
@@ -191,7 +220,11 @@ export class HudOverlay {
       this.morphMenu.classList.add('hidden');
       this.cb.onMorphSelect(tid === 'NONE' ? null : tid);
     });
-    this.btnVent.addEventListener('click', () => this.cb.onVent());
+    this.btnVent.addEventListener('click', () => {
+      this.sabMenu.classList.add('hidden');
+      this.morphMenu.classList.add('hidden');
+      this.cb.onVent();
+    });
     this.ventMenu.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest('[data-vent-dest]') as HTMLElement | null;
       if (!btn) return;
@@ -201,6 +234,9 @@ export class HudOverlay {
     });
     this.btnSab.addEventListener('click', () => {
       this.ventMenu.classList.add('hidden');
+      this.morphMenu.classList.add('hidden');
+      this.roleTipEl.classList.add('hidden');
+      this.roleChip.setAttribute('aria-expanded', 'false');
       this.sabMenu.classList.toggle('hidden');
     });
     this.sabMenu.querySelectorAll('[data-sab-kind]').forEach((b) => {
@@ -276,11 +312,26 @@ export class HudOverlay {
       }
     }
     if (!visible) {
-      this.sabMenu.classList.add('hidden');
+      this.closePopovers();
       this.ventMenu.classList.add('hidden');
       this.lastVentKey = '';
+      this.lastMorphKey = '';
+      this.joyActive = false;
+      this.joyKnob.style.transform = 'translate(0px, 0px)';
       this.cb.onJoystick(0, 0);
     }
+  }
+
+  closePopovers(): boolean {
+    let closed = false;
+    for (const pop of [this.sabMenu, this.morphMenu, this.roleTipEl]) {
+      if (!pop.classList.contains('hidden')) {
+        pop.classList.add('hidden');
+        closed = true;
+      }
+    }
+    this.roleChip.setAttribute('aria-expanded', 'false');
+    return closed;
   }
 
   setMuted(muted: boolean): void {
@@ -289,8 +340,22 @@ export class HudOverlay {
     this.btnMute.innerHTML = iconSvg(muted ? 'soundOff' : 'soundOn', 20);
   }
 
-  update(engine: GameEngine, local: Player | undefined, avail: ActionAvailability, hints: HintProgress): void {
+  update(
+    engine: GameEngine,
+    local: Player | undefined,
+    avail: ActionAvailability,
+    hints: HintProgress,
+    followName: string | null = null
+  ): void {
     if (!local) return;
+    const aliveCount = engine.players.filter((p) => p.alive).length;
+    this.aliveChip.textContent = `ALIVE ${aliveCount}/${engine.players.length}`;
+    this.btnFollow.classList.toggle('hidden', local.alive);
+    if (!local.alive) {
+      const fLbl = this.btnFollow.querySelector('span');
+      if (fLbl) fLbl.textContent = followName ? followName.slice(0, 7).toUpperCase() : 'FOLLOW';
+      this.btnFollow.classList.toggle('is-ready', Boolean(followName));
+    }
     const displayedRatio = engine.getDisplayedTaskRatio();
     if (displayedRatio === null) {
       this.taskBarFill.style.width = '0%';
@@ -309,6 +374,7 @@ export class HudOverlay {
     }
 
     const isImp = local.role === 'IMPOSTOR';
+    this.taskTitleEl.textContent = isImp ? 'CREW PROGRESS' : 'TASKS';
     const isMedic = local.subRole === 'MEDIC';
     const isEng = local.subRole === 'ENGINEER';
     const isNoise = local.subRole === 'NOISEMAKER';
@@ -325,11 +391,31 @@ export class HudOverlay {
           : isEng
             ? 'ENGINEER'
             : isNoise
-              ? 'NOISE'
+              ? 'NOISEMAKER'
               : 'CREW';
-    this.roleChip.textContent = roleLabel;
+    const roleTextEl = this.roleChip.querySelector('[data-role-text]');
+    if (roleTextEl) roleTextEl.textContent = roleLabel;
     this.roleChip.classList.toggle('is-imp', isImp && local.alive);
     this.roleChip.classList.toggle('is-special', (isMedic || isEng || isNoise) && local.alive);
+
+    this.roleTipText = !local.alive
+      ? isImp
+        ? 'Ghost Impostor: Float through walls and still trigger SABOTAGE.'
+        : 'Ghost Crew: Float through walls and finish your remaining tasks.'
+      : isImp
+        ? isShifter
+          ? 'Shapeshifter: Disguise with MORPH, sabotage systems, and tag crew.'
+          : 'Impostor: Fake tasks, sabotage systems, use vents, and outnumber crew.'
+        : isMedic
+          ? 'Medic: Finish tasks and SCAN one downed body to check when it happened.'
+          : isEng
+            ? 'Engineer: Finish tasks and use timed VENTS (12s max) to scout.'
+            : isNoise
+              ? 'Noisemaker: Finish tasks. If downed, your spot alerts every crewmate.'
+              : 'Crewmate: Finish all station tasks or vote out every Impostor.';
+    if (!this.roleTipEl.classList.contains('hidden')) {
+      this.roleTipEl.textContent = this.roleTipText;
+    }
 
     // Classic Fake Tasks list for Impostors + real tasks for Crew
     const commsDown = engine.sabotage?.id === 'comms';
@@ -339,13 +425,13 @@ export class HudOverlay {
       if (commsDown && !isImp) {
         this.taskListEl.innerHTML = `<li class="task-imp-note">COMMS OFFLINE - Repair in BRIDGE</li>`;
       } else {
-        const hdr = isImp ? `<li class="task-imp-note">FAKE TASKS</li>` : '';
+        const hdr = isImp ? `<li class="task-imp-note">FAKE TASKS (blend in)</li>` : '';
         this.taskListEl.innerHTML =
           hdr +
           local.tasks
             .map((t) => {
               const room = getRoomById(t.roomId)?.name ?? '';
-              return `<li class="${t.completed ? 'is-done' : ''}"><span>${t.label}${t.common ? ' *' : ''}</span><small>${room}</small></li>`;
+              return `<li class="${t.completed ? 'is-done' : ''}"><span>${t.label}${t.common ? ' <em class="shared-tag" title="Same task for every crewmate">SHARED</em>' : ''}</span><small>${room}</small></li>`;
             })
             .join('');
       }
@@ -354,7 +440,7 @@ export class HudOverlay {
     const canUse = Boolean(avail.useTarget);
     this.btnUse.disabled = !canUse;
     this.btnUse.classList.toggle('is-ready', canUse);
-    const useLabel = this.btnUse.querySelector('span');
+    const useLabel = this.btnUse.querySelector('[data-use-lbl]');
     if (useLabel) {
       useLabel.textContent =
         avail.useTarget?.kind === 'emergency'
@@ -426,15 +512,20 @@ export class HudOverlay {
           : local.morphCooldown > 0.1
             ? String(Math.ceil(local.morphCooldown))
             : '';
-      const opts = engine.players
-        .filter((p) => p.alive && !p.isLocal)
-        .map((p) => `<button type="button" class="sab-choice" data-morph-id="${p.id}"><span>${p.name}</span></button>`)
-        .join('');
-      const unmorph = local.morphTimer > 0
-        ? `<button type="button" class="sab-choice" data-morph-id="NONE"><span>UNMORPH</span></button>`
-        : '';
-      this.morphMenu.innerHTML = `${unmorph}${opts}`;
+      const targets = engine.players.filter((p) => p.alive && !p.isLocal);
+      const morphKey = `${local.morphTimer > 0 ? 1 : 0}:${targets.map((p) => `${p.id}:${p.name}`).join('|')}`;
+      if (morphKey !== this.lastMorphKey) {
+        this.lastMorphKey = morphKey;
+        const opts = targets
+          .map((p) => `<button type="button" class="sab-choice" data-morph-id="${escapeHtml(p.id)}"><span>${escapeHtml(p.name)}</span></button>`)
+          .join('');
+        const unmorph = local.morphTimer > 0
+          ? `<button type="button" class="sab-choice" data-morph-id="NONE"><span>UNMORPH</span></button>`
+          : '';
+        this.morphMenu.innerHTML = `${unmorph}${opts}`;
+      }
     } else {
+      this.lastMorphKey = '';
       this.morphMenu.classList.add('hidden');
     }
 
@@ -460,28 +551,28 @@ export class HudOverlay {
       const doorsBtn = this.sabMenu.querySelector('[data-sab-kind="doors"]') as HTMLButtonElement | null;
       if (lightsBtn) {
         lightsBtn.disabled = !avail.canSabotageSystem;
-        lightsBtn.querySelector('span')!.textContent =
+        lightsBtn.querySelector('strong')!.textContent =
           !avail.canSabotageSystem && avail.sabotageCooldown > 0.1
             ? `LIGHTS (${Math.ceil(avail.sabotageCooldown)}s)`
             : 'LIGHTS';
       }
       if (coreBtn) {
         coreBtn.disabled = !avail.canSabotageSystem;
-        coreBtn.querySelector('span')!.textContent =
+        coreBtn.querySelector('strong')!.textContent =
           !avail.canSabotageSystem && avail.sabotageCooldown > 0.1
             ? `CORE (${Math.ceil(avail.sabotageCooldown)}s)`
             : 'CORE';
       }
       if (commsBtn) {
         commsBtn.disabled = !avail.canSabotageSystem;
-        commsBtn.querySelector('span')!.textContent =
+        commsBtn.querySelector('strong')!.textContent =
           !avail.canSabotageSystem && avail.sabotageCooldown > 0.1
             ? `COMMS (${Math.ceil(avail.sabotageCooldown)}s)`
             : 'COMMS';
       }
       if (doorsBtn) {
         doorsBtn.disabled = !avail.canSabotageDoors;
-        doorsBtn.querySelector('span')!.textContent =
+        doorsBtn.querySelector('strong')!.textContent =
           !avail.canSabotageDoors && avail.doorCooldown > 0.1
             ? `DOORS (${Math.ceil(avail.doorCooldown)}s)`
             : 'DOORS';
@@ -513,23 +604,33 @@ export class HudOverlay {
     // Compact live radar minimap
     this.drawRadar(engine, local);
 
-    // Context-aware first-match hint
+    // Context-aware first-match hint across all roles and input types
     const elapsed = performance.now() - this.hintStartTime;
+    const isTouch = typeof window !== 'undefined' && (window.innerWidth <= 760 || window.matchMedia('(pointer: coarse)').matches);
     let hintText = '';
     if (!hints.moved && elapsed > 400) {
-      hintText = 'Move with WASD, Arrow keys, or joystick';
+      hintText = isTouch ? 'Drag the bottom-left joystick to move' : 'Move with WASD or Arrow keys';
+    } else if (avail.reportTarget && local.alive) {
+      hintText = isTouch ? 'Tap REPORT to call a meeting' : 'Tap REPORT (R) to call a meeting';
+    } else if (!hints.interacted && local.role === 'IMPOSTOR' && local.alive && avail.eliminateTarget) {
+      hintText = isTouch ? 'Tap TAG when alone with a crewmate' : 'Tap TAG (Q) when alone with a crewmate';
     } else if (!hints.interacted && avail.useTarget) {
-      if (avail.useTarget.kind === 'emergency') hintText = 'Tap CALL or press Space to start a meeting';
-      else if (avail.useTarget.kind === 'sabotageFix') hintText = 'Tap FIX or press Space to repair station';
-      else if (avail.useTarget.kind === 'console') hintText = 'Tap to inspect live station feed';
-      else if (local.role === 'CREW') hintText = 'Tap USE or press Space to complete task';
+      if (avail.useTarget.kind === 'emergency') hintText = isTouch ? 'Tap CALL to start a meeting' : 'Tap CALL (Space) to start a meeting';
+      else if (avail.useTarget.kind === 'sabotageFix') hintText = isTouch ? 'Tap FIX to repair sabotage' : 'Tap FIX (Space) to repair sabotage';
+      else if (avail.useTarget.kind === 'console') hintText = isTouch ? 'Tap to view live feed' : 'Tap (Space) to view live feed';
+      else if (local.role === 'CREW') hintText = isTouch ? 'Tap USE to do this task' : 'Tap USE (Space) to do this task';
+    } else if (!hints.interacted && local.role === 'IMPOSTOR' && local.alive && avail.ventTarget) {
+      hintText = isTouch ? 'Tap VENT to slip between rooms' : 'Tap VENT (V) to slip between rooms';
+    } else if (!hints.interacted && !local.alive) {
+      hintText = local.role === 'IMPOSTOR'
+        ? 'Ghost: float through walls and use SABOTAGE'
+        : 'Ghost: float through walls to finish tasks';
     }
     this.hintBanner.textContent = hintText;
     this.hintBanner.classList.toggle('hidden', !hintText);
   }
 
   private drawRadar(engine: GameEngine, local: Player): void {
-    if (this.radarCollapsed) return;
     const ctx = this.radarCtx;
     const w = this.radarCanvas.width;
     const h = this.radarCanvas.height;
@@ -585,4 +686,13 @@ export class HudOverlay {
   destroy(): void {
     this.el.remove();
   }
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

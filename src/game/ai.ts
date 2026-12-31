@@ -75,10 +75,12 @@ export class BotAIController {
     for (const p of engine.players) {
       if (!p.isBot || !p.alive || p.id === venter.id || p.role === 'IMPOSTOR') continue;
       const dist = Math.hypot(p.x - venter.x, p.y - venter.y);
-      if (dist < 350 && hasLineOfSight(p.x, p.y, venter.x, venter.y)) {
+      if (dist < 350 && hasLineOfSight(p.x, p.y, venter.x, venter.y, engine.doors)) {
         const mem = this.getMem(p.id);
-        mem.sawVenting.add(venter.id);
-        mem.suspicion.set(venter.id, (mem.suspicion.get(venter.id) ?? 0) + 5.5);
+        if (!mem.sawVenting.has(venter.id)) {
+          mem.sawVenting.add(venter.id);
+          mem.suspicion.set(venter.id, (mem.suspicion.get(venter.id) ?? 0) + 5.5);
+        }
       }
     }
   }
@@ -86,7 +88,7 @@ export class BotAIController {
   recordVisualTask(performer: Player, engine: GameEngine): void {
     for (const p of engine.players) {
       if (!p.isBot || !p.alive || p.id === performer.id || p.role === 'IMPOSTOR') continue;
-      if (Math.hypot(p.x - performer.x, p.y - performer.y) < 340 && hasLineOfSight(p.x, p.y, performer.x, performer.y)) {
+      if (Math.hypot(p.x - performer.x, p.y - performer.y) < 340 && hasLineOfSight(p.x, p.y, performer.x, performer.y, engine.doors)) {
         const mem = this.getMem(p.id);
         mem.verifiedVisual.add(performer.id);
         mem.trust.set(performer.id, (mem.trust.get(performer.id) ?? 0) + 4);
@@ -129,7 +131,7 @@ export class BotAIController {
       if (bot.role === 'CREW') {
         this.observeWorld(bot, mem, engine);
         const body = engine.bodies.find(
-          (b) => Math.hypot(b.x - bot.x, b.y - bot.y) < 260 && hasLineOfSight(bot.x, bot.y, b.x, b.y)
+          (b) => Math.hypot(b.x - bot.x, b.y - bot.y) < 260 && hasLineOfSight(bot.x, bot.y, b.x, b.y, engine.doors)
         );
         if (body) {
           onBodyReport(bot, body.id);
@@ -249,7 +251,7 @@ export class BotAIController {
     for (const other of engine.players) {
       if (other.id === bot.id || !other.alive) continue;
       const d = Math.hypot(other.x - bot.x, other.y - bot.y);
-      if (d > vision || !hasLineOfSight(bot.x, bot.y, other.x, other.y)) continue;
+      if (d > vision || !hasLineOfSight(bot.x, bot.y, other.x, other.y, engine.doors)) continue;
       const room = getRoomAt(other.x, other.y);
       const roomName = room?.name ?? 'CORRIDOR';
       // Shapeshifter disguise fools bot observers into logging the disguised identity!
@@ -277,7 +279,7 @@ export class BotAIController {
       let witnesses = 0;
       for (const p of engine.players) {
         if (p.id === bot.id || !p.alive || p.role === 'IMPOSTOR') continue;
-        if (Math.hypot(p.x - bot.x, p.y - bot.y) < 320 && hasLineOfSight(bot.x, bot.y, p.x, p.y)) {
+        if (Math.hypot(p.x - bot.x, p.y - bot.y) < 320 && hasLineOfSight(bot.x, bot.y, p.x, p.y, engine.doors)) {
           witnesses++;
         }
       }
@@ -296,7 +298,7 @@ export class BotAIController {
         if (p.id === bot.id || p.id === avail.eliminateTarget.id || !p.alive || p.role === 'IMPOSTOR') continue;
         const d = Math.hypot(p.x - bot.x, p.y - bot.y);
         const sight = engine.sabotage?.id === 'lights' ? 190 : 340;
-        if (d < sight && hasLineOfSight(bot.x, bot.y, p.x, p.y)) witnesses++;
+        if (d < sight && hasLineOfSight(bot.x, bot.y, p.x, p.y, engine.doors)) witnesses++;
       }
       if (witnesses === 0 || (witnesses === 1 && Math.random() < 0.12)) {
         engine.tryEliminate(bot, avail.eliminateTarget);
@@ -306,7 +308,6 @@ export class BotAIController {
           engine.toggleVent(bot, nearVent.id);
           engine.travelVent(bot, destId);
           mem.actionTimer = 1.4;
-          this.recordVentSighting(bot, engine);
         } else {
           const farRoom = ROOMS[Math.floor(Math.random() * ROOMS.length)];
           mem.path = findPath(bot.x, bot.y, farRoom.rect.x + farRoom.rect.w * 0.5, farRoom.rect.y + farRoom.rect.h * 0.5);
@@ -458,12 +459,18 @@ export class BotAIController {
         }
       }
 
+      const usedTexts = new Set((engine.meeting?.messages ?? []).map((m) => m.text));
       const lines: Array<{ text: string; icon: QuickIconId }> = [
         { text: `I was in ${mem.myLastRoom}.`, icon: 'check' },
-        { text: 'Where was the report?', icon: 'question' },
+        { text: 'Where was everyone?', icon: 'question' },
+        { text: 'Any real proof yet?', icon: 'search' },
+        { text: `Finishing tasks near ${mem.myLastRoom}.`, icon: 'check' },
         { text: 'Skip if we have no proof.', icon: 'shield' },
+        { text: 'Let us not guess randomly.', icon: 'alert' },
       ];
-      const pick = lines[Math.floor(Math.random() * lines.length)];
+      const fresh = lines.filter((l) => !usedTexts.has(l.text));
+      const pool = fresh.length > 0 ? fresh : lines;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
       engine.addChatMessage(bot, pick.text, pick.icon);
     } else {
       // Impostor crafts plausible room alibi or shifts suspicion
@@ -473,12 +480,16 @@ export class BotAIController {
         const frame = crew[Math.floor(Math.random() * crew.length)];
         engine.addChatMessage(bot, `${frame.name} was quiet near ${fakeRoom}.`, 'eye');
       } else {
+        const usedTexts = new Set((engine.meeting?.messages ?? []).map((m) => m.text));
         const lines: Array<{ text: string; icon: QuickIconId }> = [
           { text: `I was doing tasks in ${fakeRoom}.`, icon: 'check' },
           { text: 'Any witnesses?', icon: 'question' },
           { text: 'Vote skip for now?', icon: 'arrow' },
+          { text: `Came from ${fakeRoom}, saw nobody.`, icon: 'search' },
         ];
-        const pick = lines[Math.floor(Math.random() * lines.length)];
+        const fresh = lines.filter((l) => !usedTexts.has(l.text));
+        const pool = fresh.length > 0 ? fresh : lines;
+        const pick = pool[Math.floor(Math.random() * pool.length)];
         engine.addChatMessage(bot, pick.text, pick.icon);
       }
     }

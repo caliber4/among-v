@@ -88,6 +88,7 @@ export class GameEngine {
   bodies: DownedBody[] = [];
   doors: DoorState[] = [];
   noiseAlert: NoiseAlert | null = null;
+  camWatchingCount = 0;
   meetingTaskRatio = 0; // Cached for Task Bar Updates: 'meetings'
   ventAnims = new Map<string, number>(); // ventId -> open progress timer (seconds)
   settings: GameSettings;
@@ -285,6 +286,7 @@ export class GameEngine {
 
     this.bodies = [];
     this.noiseAlert = null;
+    this.camWatchingCount = 0;
     this.meetingTaskRatio = 0;
     this.sabotage = null;
     this.sabotageCooldown = 12;
@@ -307,8 +309,12 @@ export class GameEngine {
     }
     const impIndices = new Set(order.slice(0, impCount));
 
-    // Shared Common Task IDs (identical for every player!)
+    // Shared Common Task IDs (shuffled & identical for every player!)
     const commonPool = TASK_STATIONS.filter((s) => s.common);
+    for (let i = commonPool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [commonPool[i], commonPool[j]] = [commonPool[j], commonPool[i]];
+    }
     const commonCount = Math.max(0, Math.min(commonPool.length, this.settings.commonTasks));
     const chosenCommonIds = commonPool.slice(0, commonCount).map((s) => s.id);
 
@@ -344,6 +350,7 @@ export class GameEngine {
       p.ventCooldown = 0;
       p.morphCooldown = 12;
       p.morphTimer = 0;
+      p.morphCooldown = Math.max(p.morphCooldown, 12);
       p.disguisePlayerId = null;
       p.emergenciesLeft = this.settings.emergencyMeetings;
       p.medicScanUsed = false;
@@ -397,6 +404,7 @@ export class GameEngine {
       p.inVentId = null;
       p.ventStayTimer = 0;
       p.morphTimer = 0;
+      p.morphCooldown = Math.max(p.morphCooldown, 12);
       p.disguisePlayerId = null;
       p.eliminateCooldown = Math.max(8, this.settings.eliminateCooldown);
       p.ventCooldown = Math.min(p.ventCooldown, 6);
@@ -421,7 +429,8 @@ export class GameEngine {
     const len = Math.hypot(dirX, dirY);
     const nx = len > 0.001 ? dirX / Math.max(1, len) : 0;
     const ny = len > 0.001 ? dirY / Math.max(1, len) : 0;
-    const spd = BASE_SPEED * this.settings.speedMultiplier * (player.alive ? 1 : 1.15);
+    const safeSpeed = Math.max(0.5, Number.isFinite(this.settings.speedMultiplier) ? this.settings.speedMultiplier : 1);
+    const spd = BASE_SPEED * safeSpeed * (player.alive ? 1 : 1.15);
     player.vx = nx * spd;
     player.vy = ny * spd;
 
@@ -441,7 +450,7 @@ export class GameEngine {
       if (player.alive) {
         player.stepTimer -= dt;
         if (player.stepTimer <= 0) {
-          player.stepTimer = 0.28 / this.settings.speedMultiplier;
+          player.stepTimer = 0.28 / safeSpeed;
           this.effects.spawnFootprint(
             player.x + (Math.random() - 0.5) * 8,
             player.y + 18,
@@ -753,8 +762,12 @@ export class GameEngine {
     killer.lungeTimer = 0.24;
     killer.lungeDirX = dx / d;
     killer.lungeDirY = dy / d;
-    killer.x = victim.x * 0.65 + killer.x * 0.35;
-    killer.y = victim.y * 0.65 + killer.y * 0.35;
+    const lungeX = victim.x * 0.65 + killer.x * 0.35;
+    const lungeY = victim.y * 0.65 + killer.y * 0.35;
+    if (isPointWalkable(lungeX, lungeY, PLAYER_RADIUS, this.doors)) {
+      killer.x = lungeX;
+      killer.y = lungeY;
+    }
     killer.eliminateCooldown = this.settings.eliminateCooldown;
     killer.flashTimer = 0.32;
 
@@ -990,11 +1003,16 @@ export class GameEngine {
     // Cache task bar progress snapshot for Task Bar Updates: 'meetings'
     this.meetingTaskRatio = this.getTaskProgress().ratio;
 
+    this.noiseAlert = null;
+
     for (const p of this.players) {
       p.vx = 0;
       p.vy = 0;
       p.inVentId = null;
       p.ventStayTimer = 0;
+      if (p.disguisePlayerId || p.morphTimer > 0) {
+        p.morphCooldown = Math.max(p.morphCooldown, SHAPESHIFT_COOLDOWN);
+      }
       p.disguisePlayerId = null;
       p.morphTimer = 0;
     }
@@ -1136,6 +1154,8 @@ export class GameEngine {
       ejectedId: target.id,
       ejectedName: target.name,
       ejectedSuitIndex: target.suitIndex,
+      ejectedVisorTint: target.visorTint,
+      ejectedHat: target.hat,
       wasImpostor: target.role === 'IMPOSTOR',
       impostorsRemaining,
       reason: 'voted',

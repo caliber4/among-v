@@ -54,6 +54,7 @@ export class SoundEngine {
     this.sfxEnabled = sfx;
     this.musicEnabled = music;
     this.hapticsEnabled = haptics;
+    if (!sfx) this.clearAlarmTimers();
     if (masterVolume !== undefined && Number.isFinite(masterVolume)) {
       this.masterVolume = Math.max(0, Math.min(1, masterVolume));
     }
@@ -121,17 +122,25 @@ export class SoundEngine {
   private preloadSamples(): void {
     if (!this.ctx) return;
     const ctx = this.ctx;
+    let failed = 0;
     for (const [key, url] of Object.entries(SFX_FILES)) {
+      if (this.buffers.has(key)) continue;
       fetch(url)
         .then((res) => (res.ok ? res.arrayBuffer() : null))
-        .then((buf) => (buf ? ctx.decodeAudioData(buf) : null))
+        .then((buf) => {
+          if (!buf || this.ctx !== ctx) return null;
+          return ctx.decodeAudioData(buf);
+        })
         .then((decoded) => {
           if (decoded && this.ctx === ctx) {
             this.buffers.set(key, decoded);
           }
         })
         .catch(() => {
-          // Graceful silent fallback to procedural synth
+          failed++;
+          if (failed > 0 && this.ctx === ctx) {
+            this.loadingStarted = false;
+          }
         });
     }
   }

@@ -122,6 +122,8 @@ async function main() {
       await soakPage.click('[data-settings]');
       await soakPage.waitForTimeout(150);
       await soakPage.click('[data-leave]');
+      await soakPage.waitForTimeout(100);
+      await soakPage.click('[data-leave]');
       await soakPage.waitForTimeout(250);
 
       const metrics = await soakPage.evaluate(() => ({

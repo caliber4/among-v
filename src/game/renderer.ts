@@ -147,7 +147,8 @@ export class GameRenderer {
     avail: ActionAvailability,
     nowMs: number,
     showColorblindLabels: boolean,
-    ejectionProgress = 0
+    ejectionProgress = 0,
+    followTarget?: Player
   ): void {
     const t = nowMs / 1000;
     const frameDt = this.lastRenderSec > 0 ? Math.min(0.05, Math.max(0, t - this.lastRenderSec)) : 0.016;
@@ -165,9 +166,10 @@ export class GameRenderer {
     }
 
     const local = engine.localPlayer;
-    if (local) {
-      const targetX = local.x + local.vx * 0.08;
-      const targetY = local.y + local.vy * 0.08;
+    const camTarget = followTarget ?? local;
+    if (camTarget) {
+      const targetX = camTarget.x + camTarget.vx * 0.08;
+      const targetY = camTarget.y + camTarget.vy * 0.08;
       this.camX += (targetX - this.camX) * 0.14;
       this.camY += (targetY - this.camY) * 0.14;
     }
@@ -220,7 +222,7 @@ export class GameRenderer {
 
     // Floor pods
     for (const p of PROPS) {
-      if (p.kind === 'pod') this.drawProp(ctx, p, t, local);
+      if (p.kind === 'pod') this.drawProp(ctx, p, t, local, engine.players);
     }
     this.drawEmergencyTableDetail(ctx, engine, t);
 
@@ -228,7 +230,7 @@ export class GameRenderer {
     const drawList: Array<{ y: number; draw: () => void }> = [];
     for (const p of PROPS) {
       if (p.kind === 'pod' || p.kind === 'roundTable') continue;
-      drawList.push({ y: p.y + p.h, draw: () => this.drawProp(ctx, p, t, local) });
+      drawList.push({ y: p.y + p.h, draw: () => this.drawProp(ctx, p, t, local, engine.players) });
     }
 
     const useFog = screen === 'GAME' && phase === 'PLAYING' && Boolean(local && local.alive);
@@ -240,7 +242,7 @@ export class GameRenderer {
     for (const body of engine.bodies) {
       if (useFog && local) {
         const d = Math.hypot(body.x - local.x, body.y - local.y);
-        if (d > baseVision + 30 || !hasLineOfSight(local.x, local.y, body.x, body.y)) continue;
+        if (d > baseVision + 30 || !hasLineOfSight(local.x, local.y, body.x, body.y, engine.doors)) continue;
       }
       const isHighlight = avail.reportTarget?.id === body.id;
       drawList.push({ y: body.y + 12, draw: () => this.drawDownedBody(ctx, body, isHighlight, t) });
@@ -251,7 +253,7 @@ export class GameRenderer {
       if (p.inVentId && p.id !== local?.id) continue;
       if (useFog && local && p.id !== local.id) {
         const d = Math.hypot(p.x - local.x, p.y - local.y);
-        if (d > baseVision + 20 || !hasLineOfSight(local.x, local.y, p.x, p.y)) continue;
+        if (d > baseVision + 20 || !hasLineOfSight(local.x, local.y, p.x, p.y, engine.doors)) continue;
       }
       const isTarget = avail.eliminateTarget?.id === p.id;
       const disguiseTarget = p.disguisePlayerId
@@ -266,8 +268,8 @@ export class GameRenderer {
     drawList.sort((a, b) => a.y - b.y);
     for (let i = 0; i < drawList.length; i++) drawList[i].draw();
 
-    // Sweeping security cameras
-    this.drawCameras(ctx, t);
+    // Sweeping security cameras (blink red when actively watched)
+    this.drawCameras(ctx, t, engine.camWatchingCount > 0);
 
     // Floating dust motes across skylight shafts
     this.drawDustMotes(ctx, t);
@@ -282,7 +284,7 @@ export class GameRenderer {
 
     // Dynamic fog-of-war (bypassed for ghosts!)
     if (useFog && local) {
-      this.drawFogOfWar(local.x, local.y, baseVision, zoom, engine.sabotage?.id === 'lights');
+      this.drawFogOfWar(local.x, local.y, baseVision, zoom, engine.sabotage?.id === 'lights', engine.doors);
     }
 
     // Subtle ghost atmospheric tint when player is a ghost
@@ -362,7 +364,7 @@ export class GameRenderer {
     this.drawVents(ctx, engine, false, null);
 
     for (const p of PROPS) {
-      if (p.kind !== 'roundTable') this.drawProp(ctx, p, t, undefined);
+      if (p.kind !== 'roundTable') this.drawProp(ctx, p, t, undefined, engine.players);
     }
     this.drawEmergencyTableDetail(ctx, engine, t);
 
@@ -371,7 +373,10 @@ export class GameRenderer {
     }
     for (const p of engine.players) {
       if (!p.alive || p.inVentId) continue;
-      this.drawCharacter(ctx, p, false, undefined, false, t);
+      const disguiseTarget = p.disguisePlayerId
+        ? engine.players.find((o) => o.id === p.disguisePlayerId)
+        : undefined;
+      this.drawCharacter(ctx, p, false, undefined, false, t, disguiseTarget);
     }
     ctx.restore();
 
@@ -423,7 +428,17 @@ export class GameRenderer {
       ctx.translate(x, y);
       ctx.rotate(rot);
       ctx.scale(1.35, 1.35);
-      this.drawSuitVector(ctx, ej.ejectedSuitIndex, 0, 0, 1, 0, true, 'sky');
+      this.drawSuitVector(
+        ctx,
+        ej.ejectedSuitIndex,
+        0,
+        0,
+        1,
+        0,
+        true,
+        ej.ejectedVisorTint ?? 'sky',
+        ej.ejectedHat ?? undefined
+      );
       ctx.restore();
     }
   }
@@ -772,17 +787,22 @@ export class GameRenderer {
     }
   }
 
-  private drawCameras(ctx: CanvasRenderingContext2D, t: number): void {
+  private drawCameras(ctx: CanvasRenderingContext2D, t: number, activeWatch = false): void {
     for (const cam of CAMERAS) {
       const sweep = Math.sin(t * 0.9 + cam.x * 0.01) * 0.42;
       const ang = cam.angle + sweep;
       ctx.save();
       ctx.translate(cam.x, cam.y);
-      // Translucent vision cone
+      // Translucent vision cone (turns warm crimson when someone is actively watching cams)
       ctx.rotate(ang);
       const cone = ctx.createRadialGradient(0, 0, 8, 0, 0, 120);
-      cone.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
-      cone.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      if (activeWatch) {
+        cone.addColorStop(0, 'rgba(239, 68, 68, 0.34)');
+        cone.addColorStop(1, 'rgba(239, 68, 68, 0)');
+      } else {
+        cone.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
+        cone.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      }
       ctx.fillStyle = cone;
       ctx.beginPath();
       ctx.moveTo(0, 0);
@@ -792,16 +812,23 @@ export class GameRenderer {
 
       // Camera housing
       ctx.fillStyle = '#0f172a';
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = activeWatch ? '#ef4444' : '#64748b';
+      ctx.lineWidth = activeWatch ? 2.4 : 2;
       this.roundRect(ctx, -8, -7, 20, 14, 4);
       ctx.fill();
       ctx.stroke();
 
-      // Blinking REC LED
-      ctx.fillStyle = Math.sin(t * 4.5) > 0 ? '#ef4444' : '#450a0a';
+      // REC LED blinks brightly only when live surveillance is active
+      const blinkOn = activeWatch && Math.sin(t * 7.5) > 0;
+      if (blinkOn) {
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.45)';
+        ctx.beginPath();
+        ctx.arc(6, 0, 6.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = blinkOn ? '#ff4d4d' : '#450a0a';
       ctx.beginPath();
-      ctx.arc(6, 0, 2.5, 0, Math.PI * 2);
+      ctx.arc(6, 0, 2.7, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -1089,7 +1116,8 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D,
     p: PropDef,
     t: number,
-    local: Player | undefined
+    local: Player | undefined,
+    allPlayers: readonly Player[] = []
   ): void {
     if (p.kind === 'roundTable') return;
     ctx.save();
@@ -1098,7 +1126,10 @@ export class GameRenderer {
     if (p.kind === 'pod') {
       const cx = p.w / 2;
       const cy = p.h / 2;
-      const scanActive = Boolean(local && local.visualTaskTimer > 0 && Math.hypot(local.x - (p.x + cx), local.y - (p.y + cy)) < 110);
+      const scanActive =
+        allPlayers.length > 0
+          ? allPlayers.some((pl) => pl.alive && pl.visualTaskTimer > 0 && Math.hypot(pl.x - (p.x + cx), pl.y - (p.y + cy)) < 110)
+          : Boolean(local && local.visualTaskTimer > 0 && Math.hypot(local.x - (p.x + cx), local.y - (p.y + cy)) < 110);
       ctx.fillStyle = '#1e293b';
       ctx.strokeStyle = scanActive ? '#22c55e' : '#38bdf8';
       ctx.lineWidth = 3;
@@ -1413,7 +1444,7 @@ export class GameRenderer {
     t: number,
     disguiseTarget?: Player
   ): void {
-    const visualPlayer = disguiseTarget ?? p;
+    const visualPlayer = disguiseTarget ?? p.disguiseLook ?? p;
     const suit = SUIT_PALETTES[visualPlayer.suitIndex] ?? SUIT_PALETTES[0];
     const moving = Math.hypot(p.vx, p.vy) > 12;
     const ghost = !p.alive;
@@ -1427,7 +1458,7 @@ export class GameRenderer {
     }
     if (p.inVentId && p.id === local?.id) ctx.globalAlpha = 0.5;
 
-    if (p.visualTaskTimer > 0) {
+    if (p.visualTaskTimer > 0 && !disguiseTarget && !p.disguiseLook) {
       ctx.strokeStyle = '#22c55e';
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -1472,7 +1503,7 @@ export class GameRenderer {
     );
 
     // Clean floating nameplate with thick rounded black outline (matches classic style)
-    const isAllyImp = local?.role === 'IMPOSTOR' && p.role === 'IMPOSTOR' && !p.isLocal;
+    const isAllyImp = local?.role === 'IMPOSTOR' && p.role === 'IMPOSTOR' && !p.isLocal && !disguiseTarget && !p.disguiseLook;
     ctx.globalAlpha = ghost ? 0.85 : 1;
     ctx.font = '800 13.5px ui-rounded, system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
@@ -1481,10 +1512,10 @@ export class GameRenderer {
     const textColor = isAllyImp ? '#ff4d4d' : '#ffffff';
     const nameY = visualPlayer.hat === 'none' ? -43 : -49;
 
-    if (p.badgeStyle === 'solid' || p.badgeStyle === 'glow') {
+    if (visualPlayer.badgeStyle === 'solid' || visualPlayer.badgeStyle === 'glow') {
       const tw = ctx.measureText(label).width + 14;
-      ctx.fillStyle = p.badgeStyle === 'glow' ? '#0f766e' : '#0f172a';
-      ctx.strokeStyle = p.badgeStyle === 'glow' ? '#fde047' : '#090f1a';
+      ctx.fillStyle = visualPlayer.badgeStyle === 'glow' ? '#0f766e' : '#0f172a';
+      ctx.strokeStyle = visualPlayer.badgeStyle === 'glow' ? '#fde047' : '#090f1a';
       ctx.lineWidth = 2.4;
       this.roundRect(ctx, -tw / 2, nameY - 10, tw, 20, 6);
       ctx.fill();
@@ -1782,17 +1813,24 @@ export class GameRenderer {
     }
   }
 
-  private drawFogOfWar(px: number, py: number, radius: number, zoom: number, lightsOut: boolean): void {
+  private drawFogOfWar(
+    px: number,
+    py: number,
+    radius: number,
+    zoom: number,
+    lightsOut: boolean,
+    doors?: GameEngine['doors']
+  ): void {
     const sCtx = this.shadowCtx;
     const w = this.shadowCanvas.width;
     const h = this.shadowCanvas.height;
 
     sCtx.globalCompositeOperation = 'source-over';
     sCtx.clearRect(0, 0, w, h);
-    sCtx.fillStyle = lightsOut ? 'rgba(4, 7, 14, 0.92)' : 'rgba(6, 10, 20, 0.6)';
+    sCtx.fillStyle = lightsOut ? 'rgba(3, 6, 12, 0.96)' : 'rgba(5, 9, 18, 0.86)';
     sCtx.fillRect(0, 0, w, h);
 
-    const poly = computeVisibilityPolygon(px, py, radius);
+    const poly = computeVisibilityPolygon(px, py, radius, doors);
     sCtx.save();
     sCtx.translate(w / 2, h / 2);
     sCtx.scale(zoom, zoom);

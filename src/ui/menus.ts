@@ -63,7 +63,7 @@ export class MenusOverlay {
   private ejectEl: HTMLDivElement;
   private settingsEl: HTMLDivElement;
   private cb: MenuCallbacks;
-  private showCustom = false;
+  private lobbyTab: 'match' | 'style' | 'rules' = 'match';
   private ejectTextTimer: number | null = null;
   private resultsTimer: number | null = null;
   private lastOnlineStatus: string | null = null;
@@ -119,6 +119,7 @@ export class MenusOverlay {
             <div class="hero-sub">AEGIS STATION</div>
           </div>
         </div>
+        <p class="hero-tagline">Complete station tasks. Find the impostor.</p>
 
         ${
           stats && stats.matches > 0
@@ -126,7 +127,7 @@ export class MenusOverlay {
                 <span><b>${stats.matches}</b> PLAYED</span>
                 <span><b>${wins}</b> WINS</span>
                 <span><b>${stats.tasksDone}</b> TASKS</span>
-                <span><b>${stats.bestStreak}</b> BEST</span>
+                <span><b>${stats.bestStreak}</b> STREAK</span>
               </div>`
             : ''
         }
@@ -149,7 +150,7 @@ export class MenusOverlay {
           </div>
           <div class="hero-foot">
             <button type="button" class="btn-chip" data-open-howto>
-              ${iconSvg('alert', 15)}<span>HOW TO PLAY</span>
+              ${iconSvg('help', 15)}<span>HOW TO PLAY</span>
             </button>
             <button type="button" class="btn-chip" data-open-settings>
               ${iconSvg('settings', 16)}<span>SETTINGS</span>
@@ -257,7 +258,7 @@ export class MenusOverlay {
           </div>
         </div>
       </div>
-      <div class="howto-note">Special roles are OFF in Quick Play for simplicity. Toggle them anytime in Lobby -> Custom.</div>
+      <div class="howto-note">Special roles are OFF in Easy and Classic presets for clarity. Toggle them in Lobby &gt; Rules.</div>
     `;
 
     const controlsHtml = `
@@ -337,11 +338,12 @@ export class MenusOverlay {
         </div>
         <div class="online-stack">
           <button type="button" class="btn-chunky btn-play" data-host>${iconSvg('play', 18)}<span>HOST NEW ROOM</span></button>
-          <div class="online-divider">OR JOIN WITH CODE</div>
-          <div class="online-join-row">
-            <input type="text" class="game-input code-input" data-code maxlength="4" placeholder="ABCD" aria-label="Room code" />
-            <button type="button" class="btn-chunky btn-cobalt" data-join>JOIN</button>
-          </div>
+          <div class="online-divider">OR JOIN WITH 4-LETTER CODE</div>
+          <form class="online-join-row" data-join-form>
+            <input type="text" class="game-input code-input" data-code maxlength="4" placeholder="ABCD" autocomplete="off" aria-label="Room code" />
+            <button type="submit" class="btn-chunky btn-cobalt" data-join>JOIN</button>
+          </form>
+          <div class="online-note hidden" data-online-err role="alert"></div>
           ${this.lastOnlineStatus ? `<div class="online-note">${esc(this.lastOnlineStatus)}</div>` : ''}
         </div>
       </div>
@@ -352,13 +354,23 @@ export class MenusOverlay {
       this.onlineEl.classList.add('hidden');
       this.cb.onHostOnline();
     });
-    this.onlineEl.querySelector('[data-join]')?.addEventListener('click', () => {
-      const inp = this.onlineEl.querySelector('[data-code]') as HTMLInputElement;
-      const code = inp.value.trim().toUpperCase();
-      if (code.length >= 4) {
-        this.onlineEl.classList.add('hidden');
-        this.cb.onJoinRoom(code);
+    const codeInp = this.onlineEl.querySelector('[data-code]') as HTMLInputElement;
+    const errEl = this.onlineEl.querySelector('[data-online-err]') as HTMLElement;
+    codeInp.addEventListener('input', () => {
+      codeInp.value = codeInp.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+      if (errEl) errEl.classList.add('hidden');
+    });
+    this.onlineEl.querySelector('[data-join-form]')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const code = codeInp.value.trim().toUpperCase();
+      if (code.length < 4) {
+        errEl.textContent = 'Enter a 4-letter room code to join.';
+        errEl.classList.remove('hidden');
+        codeInp.focus();
+        return;
       }
+      this.onlineEl.classList.add('hidden');
+      this.cb.onJoinRoom(code);
     });
   }
 
@@ -377,9 +389,209 @@ export class MenusOverlay {
     const prevScroll = this.lobbyEl.querySelector('.dock-scroll')?.scrollTop ?? 0;
     const prevDraft = (this.lobbyEl.querySelector('[data-lobby-chat-input]') as HTMLInputElement | null)?.value ?? '';
     const hadChatFocus = document.activeElement === this.lobbyEl.querySelector('[data-lobby-chat-input]');
+    const prevNameEl = this.lobbyEl.querySelector('[data-name]') as HTMLInputElement | null;
+    const hadNameFocus = Boolean(prevNameEl && document.activeElement === prevNameEl);
+    const prevNameDraft = hadNameFocus && prevNameEl ? prevNameEl.value : prefs.playerName;
+    const prevNameSel = hadNameFocus && prevNameEl ? prevNameEl.selectionStart : null;
     const s = prefs.settings;
     const tints: VisorTint[] = ['sky', 'gold', 'rose', 'mint', 'violet'];
     const badges: BadgeStyle[] = ['solid', 'outline', 'glow'];
+
+    const activePreset: 'kids' | 'classic' | 'expert' | 'custom' =
+      s.playerCount === 6 && s.impostorCount === 1 && s.tasksPerPlayer === 3 && s.commonTasks === 0 && !s.enableMedic && !s.enableEngineer && !s.enableNoisemaker && !s.enableShapeshifter
+        ? 'kids'
+        : s.playerCount === 6 && s.impostorCount === 1 && s.tasksPerPlayer === 4 && s.commonTasks === 1 && s.visualTasks && s.confirmEjects && !s.anonymousVotes && !s.enableMedic && !s.enableEngineer && !s.enableNoisemaker && !s.enableShapeshifter
+          ? 'classic'
+          : s.playerCount === 10 && s.impostorCount === 2 && s.tasksPerPlayer === 6 && s.commonTasks === 2 && !s.visualTasks && !s.confirmEjects && s.anonymousVotes && s.enableMedic && s.enableEngineer && s.enableNoisemaker && s.enableShapeshifter
+            ? 'expert'
+            : 'custom';
+
+    const presetDesc =
+      activePreset === 'kids'
+        ? 'Easy mode: 1 impostor, bright vision, extra time to vote.'
+        : activePreset === 'classic'
+          ? 'Balanced default: 1 impostor, visual tasks on, classic rules.'
+          : activePreset === 'expert'
+            ? 'Hard mode: 2 impostors, dim vision, anonymous votes, all special roles.'
+            : 'Custom rules active. Adjust anytime in the Rules tab.';
+
+    const specialRoleCount =
+      (s.enableMedic ? 1 : 0) +
+      (s.enableEngineer ? 1 : 0) +
+      (s.enableNoisemaker ? 1 : 0) +
+      (s.enableShapeshifter ? 1 : 0);
+
+    const lockedCls = isNetworked && !isHost ? 'is-disabled' : '';
+    const lockedAttr = isNetworked && !isHost ? 'disabled' : '';
+
+    const matchTabHtml = `
+      <div class="dock-section">
+        <div class="section-head">
+          <span class="field-lbl">DIFFICULTY</span>
+          ${activePreset === 'custom' ? `<span class="custom-pill">CUSTOM</span>` : ''}
+        </div>
+        <div class="preset-strip">
+          <button type="button" class="preset-btn ${activePreset === 'kids' ? 'is-active' : ''} ${lockedCls}" data-preset="kids" ${lockedAttr}>EASY</button>
+          <button type="button" class="preset-btn ${activePreset === 'classic' ? 'is-active' : ''} ${lockedCls}" data-preset="classic" ${lockedAttr}>CLASSIC</button>
+          <button type="button" class="preset-btn ${activePreset === 'expert' ? 'is-active' : ''} ${lockedCls}" data-preset="expert" ${lockedAttr}>EXPERT</button>
+        </div>
+        <div class="preset-desc">${presetDesc}</div>
+        <div class="quick-stats">
+          <div class="stat-pill"><span>CREW</span><strong>${s.playerCount}</strong></div>
+          <div class="stat-pill"><span>IMPS</span><strong>${s.impostorCount}</strong></div>
+          <div class="stat-pill"><span>TASKS</span><strong>${s.tasksPerPlayer}</strong></div>
+          <div class="stat-pill"><span>VOTE</span><strong>${s.votingTime}s</strong></div>
+        </div>
+        ${specialRoleCount > 0 ? `<div class="active-roles-note">${specialRoleCount} special role${specialRoleCount === 1 ? '' : 's'} enabled</div>` : ''}
+      </div>
+
+      <div class="dock-section">
+        <div class="section-head">
+          <span class="field-lbl">CREW ROSTER</span>
+          <span class="roster-num">${players.length}/${s.playerCount}</span>
+        </div>
+        <div class="roster-compact">
+          ${players
+            .map(
+              (p) => `<span class="r-chip">${suitPortraitSvg(p.suitIndex, 22, p.visorTint, p.hat)}${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '76px', height: '16px', color: '#f8fafc', fontSize: '11px' }) : `<b>${esc(p.name)}</b>`}${p.isLocal ? `<em class="you-mini">YOU</em>` : ''}${!isF4T && roomCode && isHost && !p.isLocal ? `<button type="button" class="r-kick" data-kick="${esc(p.id)}" aria-label="Kick ${esc(p.name)}">${iconSvg('close', 11)}</button>` : ''}</span>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      ${
+        isNetworked
+          ? `<div class="dock-section lobby-chat-sec">
+              <div class="field-lbl">LOBBY CHAT</div>
+              <div class="lobby-chat-list" data-lobby-chat-list>
+                ${
+                  lobbyMessages.length === 0
+                    ? `<div class="lobby-chat-empty">Say hello to the crew...</div>`
+                    : lobbyMessages
+                        .slice(-16)
+                        .map(
+                          (m) =>
+                            `<div class="lobby-chat-row">${suitPortraitSvg(m.suitIndex, 16)}${m.f4tId ? profileIframeHtml('name', m.f4tId, { width: '68px', height: '15px', color: '#fde047', fontSize: '11px' }) : `<b>${esc(m.senderName)}:</b>`} <span>${esc(m.text)}</span></div>`
+                        )
+                        .join('')
+                }
+              </div>
+              <form class="lobby-chat-form" data-lobby-chat-form>
+                <input type="text" class="game-input lobby-chat-inp" data-lobby-chat-input maxlength="100" placeholder="Chat..." aria-label="Lobby chat message" value="${esc(prevDraft)}" />
+                <button type="submit" class="btn-icon-sq lobby-chat-send" aria-label="Send lobby message">${iconSvg('send', 15)}</button>
+              </form>
+            </div>`
+          : ''
+      }
+    `;
+
+    const styleTabHtml = `
+      <div class="dock-section">
+        <div class="cosmetic-group">
+          <div class="field-lbl">VISOR TINT</div>
+          <div class="mini-swatches">
+            ${tints
+              .map(
+                (vt) =>
+                  `<button type="button" class="visor-dot ${prefs.visorTint === vt ? 'is-active' : ''}" data-visor="${vt}" style="background:${VISOR_TINTS[vt].mid}" aria-label="${VISOR_TINTS[vt].label} visor" title="${VISOR_TINTS[vt].label}"></button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="cosmetic-group">
+          <div class="field-lbl">HAT</div>
+          <div class="mini-tabs wrap-tabs">
+            ${HAT_OPTIONS.map(
+              (h) =>
+                `<button type="button" class="mini-tab ${prefs.hat === h.id ? 'is-active' : ''}" data-hat="${h.id}">${h.label}</button>`
+            ).join('')}
+          </div>
+        </div>
+
+        <div class="cosmetic-group">
+          <div class="field-lbl">BADGE STYLE</div>
+          <div class="mini-tabs">
+            ${badges
+              .map(
+                (bs) =>
+                  `<button type="button" class="mini-tab ${prefs.badgeStyle === bs ? 'is-active' : ''}" data-badge="${bs}">${bs.toUpperCase()}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="cosmetic-group">
+          <div class="field-lbl">MEETING CARD</div>
+          <div class="mini-tabs wrap-tabs">
+            ${CARD_STYLES.map(
+              (cs) =>
+                `<button type="button" class="mini-tab card-preview-chip card-${cs.id} ${prefs.cardStyle === cs.id ? 'is-active' : ''}" data-card="${cs.id}">${cs.label}</button>`
+            ).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    const rulesTabHtml = `
+      <div class="dock-section">
+        <div class="rules-group-title">MATCH SETUP</div>
+        <div class="settings-grid ${isNetworked && !isHost ? 'is-locked' : ''}">
+          ${sliderRow('playerCount', 'Crew Size', s.playerCount, 4, 10, 1, '')}
+          ${sliderRow('impostorCount', 'Impostors', s.impostorCount, 1, Math.max(1, Math.min(3, Math.floor((s.playerCount - 1) / 2))), 1, '')}
+          ${sliderRow('tasksPerPlayer', 'Tasks per Crew', s.tasksPerPlayer, 3, 7, 1, '')}
+          ${sliderRow('commonTasks', 'Shared Tasks', s.commonTasks, 0, 2, 1, '')}
+          ${sliderRow('emergencyMeetings', 'Emergency Calls', s.emergencyMeetings, 0, 3, 1, '')}
+          <label class="toggle-row"><span>Fill Empty Seats (Bots)</span><input type="checkbox" data-toggle="botBackfill" ${s.botBackfill !== false ? 'checked' : ''} /></label>
+        </div>
+      </div>
+
+      <div class="dock-section">
+        <div class="rules-group-title">PACING & VISION</div>
+        <div class="settings-grid ${isNetworked && !isHost ? 'is-locked' : ''}">
+          ${sliderRow('visionMultiplier', 'Vision Range', s.visionMultiplier, 0.6, 1.5, 0.1, 'x')}
+          ${sliderRow('speedMultiplier', 'Walk Speed', s.speedMultiplier, 0.8, 1.4, 0.1, 'x')}
+          ${sliderRow('eliminateCooldown', 'Tag Cooldown', s.eliminateCooldown, 10, 45, 5, 's')}
+          <div class="select-row">
+            <span>Tag Range</span>
+            <select data-select="tagDistance" class="game-select">
+              <option value="short" ${s.tagDistance === 'short' ? 'selected' : ''}>SHORT</option>
+              <option value="medium" ${s.tagDistance === 'medium' ? 'selected' : ''}>MEDIUM</option>
+              <option value="long" ${s.tagDistance === 'long' ? 'selected' : ''}>LONG</option>
+            </select>
+          </div>
+          ${sliderRow('discussionTime', 'Discussion Time', s.discussionTime, 0, 30, 5, 's')}
+          ${sliderRow('votingTime', 'Voting Time', s.votingTime, 15, 90, 5, 's')}
+        </div>
+      </div>
+
+      <div class="dock-section">
+        <div class="rules-group-title">FAIR PLAY</div>
+        <div class="settings-grid ${isNetworked && !isHost ? 'is-locked' : ''}">
+          <div class="select-row">
+            <span>Task Bar Updates</span>
+            <select data-select="taskBarUpdates" class="game-select">
+              <option value="always" ${s.taskBarUpdates === 'always' ? 'selected' : ''}>ALWAYS</option>
+              <option value="meetings" ${s.taskBarUpdates === 'meetings' ? 'selected' : ''}>MEETINGS</option>
+              <option value="never" ${s.taskBarUpdates === 'never' ? 'selected' : ''}>NEVER</option>
+            </select>
+          </div>
+          <label class="toggle-row"><span>Visual Tasks</span><input type="checkbox" data-toggle="visualTasks" ${s.visualTasks ? 'checked' : ''} /></label>
+          <label class="toggle-row"><span>Confirm Ejects</span><input type="checkbox" data-toggle="confirmEjects" ${s.confirmEjects ? 'checked' : ''} /></label>
+          <label class="toggle-row"><span>Anonymous Votes</span><input type="checkbox" data-toggle="anonymousVotes" ${s.anonymousVotes ? 'checked' : ''} /></label>
+        </div>
+      </div>
+
+      <div class="dock-section">
+        <div class="rules-group-title">SPECIAL ROLES <small>(Optional)</small></div>
+        <div class="settings-grid ${isNetworked && !isHost ? 'is-locked' : ''}">
+          <label class="toggle-row"><span>Medic <small class="role-hint">Scan bodies once</small></span><input type="checkbox" data-toggle="enableMedic" ${s.enableMedic ? 'checked' : ''} /></label>
+          <label class="toggle-row"><span>Engineer <small class="role-hint">Timed vent access</small></span><input type="checkbox" data-toggle="enableEngineer" ${s.enableEngineer ? 'checked' : ''} /></label>
+          <label class="toggle-row"><span>Noisemaker <small class="role-hint">Alert ping when downed</small></span><input type="checkbox" data-toggle="enableNoisemaker" ${s.enableNoisemaker ? 'checked' : ''} /></label>
+          <label class="toggle-row"><span>Shapeshifter <small class="role-hint">Disguise as crew</small></span><input type="checkbox" data-toggle="enableShapeshifter" ${s.enableShapeshifter ? 'checked' : ''} /></label>
+        </div>
+      </div>
+    `;
 
     this.lobbyEl.innerHTML = `
       <div class="lobby-walk-hint">Walk around with WASD / Arrows</div>
@@ -394,176 +606,50 @@ export class MenusOverlay {
             <span class="dock-count">${players.length}/${s.playerCount} CREW${isNetworked ? ` <b class="online-role-pill">${isHost ? 'HOST' : 'GUEST'}</b>${!isF4T && pingMs !== null ? ` <b class="online-ping-pill">${pingMs}ms</b>` : ''}` : ''}</span>
           </div>
           <div class="dock-top-actions">
-            <button type="button" class="btn-icon-sq" data-lobby-howto aria-label="How to play" title="How to play">${iconSvg('alert', 17)}</button>
+            <button type="button" class="btn-icon-sq" data-lobby-howto aria-label="How to play" title="How to play">${iconSvg('help', 18)}</button>
             <button type="button" class="btn-icon-sq" data-settings aria-label="Settings" title="Settings">${iconSvg('settings', 18)}</button>
           </div>
         </div>
 
+        <div class="dock-identity">
+          <div class="suit-preview-row">
+            <div class="preview-box" data-preview>${suitPortraitSvg(prefs.suitIndex, 50, prefs.visorTint, prefs.hat)}</div>
+            <div class="preview-meta">
+              ${
+                isF4T && free4talkMeId
+                  ? `<div class="field-lbl">YOUR PROFILE</div>
+                     <div class="f4t-me-badge">${profileIframeHtml('avatar', free4talkMeId, { width: '24px', height: '24px' })}${profileIframeHtml('name', free4talkMeId, { width: '120px', height: '20px', color: '#fde047', fontSize: '13px' })}</div>`
+                  : `<label class="field-lbl" for="pilot-name">CALLSIGN</label>
+                     <input id="pilot-name" class="game-input" data-name maxlength="14" value="${esc(prevNameDraft)}" />`
+              }
+            </div>
+          </div>
+
+          <div class="suit-picker">
+            ${SUIT_PALETTES.map(
+              (sp, idx) =>
+                `<button type="button" class="suit-btn ${idx === prefs.suitIndex ? 'is-active' : ''}" data-suit="${idx}" style="--sc:${sp.body}" aria-label="${sp.name} suit" title="${sp.name}">
+                  ${suitPortraitSvg(idx, 28, prefs.visorTint, prefs.hat)}
+                </button>`
+            ).join('')}
+          </div>
+        </div>
+
+        <div class="dock-tabs dock-tabs-3" role="tablist" aria-label="Lobby sections">
+          <button type="button" class="dock-tab ${this.lobbyTab === 'match' ? 'is-active' : ''}" data-ltab="match" role="tab" aria-selected="${this.lobbyTab === 'match'}">MATCH</button>
+          <button type="button" class="dock-tab ${this.lobbyTab === 'style' ? 'is-active' : ''}" data-ltab="style" role="tab" aria-selected="${this.lobbyTab === 'style'}">STYLE</button>
+          <button type="button" class="dock-tab ${this.lobbyTab === 'rules' ? 'is-active' : ''}" data-ltab="rules" role="tab" aria-selected="${this.lobbyTab === 'rules'}">RULES</button>
+        </div>
+
         <div class="dock-scroll">
-          <div class="dock-section">
-            <div class="suit-preview-row">
-              <div class="preview-box" data-preview>${suitPortraitSvg(prefs.suitIndex, 54, prefs.visorTint, prefs.hat)}</div>
-              <div class="preview-meta">
-                ${
-                  isF4T && free4talkMeId
-                    ? `<div class="field-lbl">YOUR PROFILE</div>
-                       <div class="f4t-me-badge">${profileIframeHtml('avatar', free4talkMeId, { width: '24px', height: '24px' })}${profileIframeHtml('name', free4talkMeId, { width: '120px', height: '20px', color: '#fde047', fontSize: '13px' })}</div>`
-                    : `<label class="field-lbl" for="pilot-name">CALLSIGN</label>
-                       <input id="pilot-name" class="game-input" data-name maxlength="14" value="${esc(prefs.playerName)}" />`
-                }
-              </div>
-            </div>
-
-            <div class="suit-picker">
-              ${SUIT_PALETTES.map(
-                (sp, idx) =>
-                  `<button type="button" class="suit-btn ${idx === prefs.suitIndex ? 'is-active' : ''}" data-suit="${idx}" style="--sc:${sp.body}" aria-label="${sp.name} suit" title="${sp.name}">
-                    ${suitPortraitSvg(idx, 30, prefs.visorTint, prefs.hat)}
-                  </button>`
-              ).join('')}
-            </div>
-
-            <div class="cosmetic-strip">
-              <div>
-                <div class="field-lbl">VISOR</div>
-                <div class="mini-swatches">
-                  ${tints
-                    .map(
-                      (vt) =>
-                        `<button type="button" class="visor-dot ${prefs.visorTint === vt ? 'is-active' : ''}" data-visor="${vt}" style="background:${VISOR_TINTS[vt].mid}" aria-label="${VISOR_TINTS[vt].label} visor"></button>`
-                    )
-                    .join('')}
-                </div>
-              </div>
-              <div>
-                <div class="field-lbl">BADGE</div>
-                <div class="mini-tabs">
-                  ${badges
-                    .map(
-                      (bs) =>
-                        `<button type="button" class="mini-tab ${prefs.badgeStyle === bs ? 'is-active' : ''}" data-badge="${bs}">${bs.toUpperCase()}</button>`
-                    )
-                    .join('')}
-                </div>
-              </div>
-            </div>
-
-            <div class="cosmetic-row">
-              <div class="field-lbl">HAT</div>
-              <div class="mini-tabs wrap-tabs">
-                ${HAT_OPTIONS.map(
-                  (h) =>
-                    `<button type="button" class="mini-tab ${prefs.hat === h.id ? 'is-active' : ''}" data-hat="${h.id}">${h.label}</button>`
-                ).join('')}
-              </div>
-            </div>
-
-            <div class="cosmetic-row">
-              <div class="field-lbl">VOTE CARD</div>
-              <div class="mini-tabs wrap-tabs">
-                ${CARD_STYLES.map(
-                  (cs) =>
-                    `<button type="button" class="mini-tab card-preview-chip card-${cs.id} ${prefs.cardStyle === cs.id ? 'is-active' : ''}" data-card="${cs.id}">${cs.label}</button>`
-                ).join('')}
-              </div>
-            </div>
-          </div>
-
-          <div class="dock-section">
-            <div class="preset-strip">
-              <button type="button" class="preset-btn ${isNetworked && !isHost ? 'is-disabled' : ''}" data-preset="kids" ${isNetworked && !isHost ? 'disabled' : ''}>KIDS 5+</button>
-              <button type="button" class="preset-btn ${isNetworked && !isHost ? 'is-disabled' : ''}" data-preset="classic" ${isNetworked && !isHost ? 'disabled' : ''}>CLASSIC</button>
-              <button type="button" class="preset-btn ${isNetworked && !isHost ? 'is-disabled' : ''}" data-preset="expert" ${isNetworked && !isHost ? 'disabled' : ''}>EXPERT</button>
-            </div>
-            <div class="dock-tabs">
-              <button type="button" class="dock-tab ${!this.showCustom ? 'is-active' : ''}" data-mode="quick">QUICK</button>
-              <button type="button" class="dock-tab ${this.showCustom ? 'is-active' : ''}" data-mode="custom">CUSTOM</button>
-            </div>
-
-            ${
-              !this.showCustom
-                ? `<div class="quick-stats">
-                    <div class="stat-pill"><span>CREW</span><strong>${s.playerCount}</strong></div>
-                    <div class="stat-pill"><span>IMPS</span><strong>${s.impostorCount}</strong></div>
-                    <div class="stat-pill"><span>TASKS</span><strong>${s.tasksPerPlayer}</strong></div>
-                    <div class="stat-pill"><span>VOTE</span><strong>${s.votingTime}s</strong></div>
-                  </div>
-                  <div class="roster-compact">
-                    ${players
-                      .map(
-                        (p) => `<span class="r-chip">${suitPortraitSvg(p.suitIndex, 22, p.visorTint, p.hat)}${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '76px', height: '16px', color: '#f8fafc', fontSize: '11px' }) : `<b>${esc(p.name)}</b>`}${!isF4T && roomCode && isHost && !p.isLocal ? `<button type="button" class="r-kick" data-kick="${esc(p.id)}" aria-label="Kick ${esc(p.name)}">${iconSvg('close', 11)}</button>` : ''}</span>`
-                      )
-                      .join('')}
-                  </div>`
-                : `<div class="settings-grid ${isNetworked && !isHost ? 'is-locked' : ''}">
-                    ${sliderRow('playerCount', 'Crew Size', s.playerCount, 4, 10, 1, '')}
-                    ${sliderRow('impostorCount', 'Impostors', s.impostorCount, 1, Math.max(1, Math.min(3, Math.floor((s.playerCount - 1) / 2))), 1, '')}
-                    ${sliderRow('tasksPerPlayer', 'Tasks', s.tasksPerPlayer, 3, 7, 1, '')}
-                    ${sliderRow('commonTasks', 'Common Tasks', s.commonTasks, 0, 2, 1, '')}
-                    ${sliderRow('visionMultiplier', 'Vision', s.visionMultiplier, 0.6, 1.5, 0.1, 'x')}
-                    ${sliderRow('eliminateCooldown', 'Tag Cooldown', s.eliminateCooldown, 10, 45, 5, 's')}
-                    ${sliderRow('discussionTime', 'Discussion', s.discussionTime, 0, 30, 5, 's')}
-                    ${sliderRow('votingTime', 'Voting Time', s.votingTime, 15, 90, 5, 's')}
-                    ${sliderRow('speedMultiplier', 'Walk Speed', s.speedMultiplier, 0.8, 1.4, 0.1, 'x')}
-                    ${sliderRow('emergencyMeetings', 'Emergency Calls', s.emergencyMeetings, 0, 3, 1, '')}
-                    <div class="select-row">
-                      <span>Task Bar</span>
-                      <select data-select="taskBarUpdates" class="game-select">
-                        <option value="always" ${s.taskBarUpdates === 'always' ? 'selected' : ''}>ALWAYS</option>
-                        <option value="meetings" ${s.taskBarUpdates === 'meetings' ? 'selected' : ''}>MEETINGS</option>
-                        <option value="never" ${s.taskBarUpdates === 'never' ? 'selected' : ''}>NEVER</option>
-                      </select>
-                    </div>
-                    <div class="select-row">
-                      <span>Tag Range</span>
-                      <select data-select="tagDistance" class="game-select">
-                        <option value="short" ${s.tagDistance === 'short' ? 'selected' : ''}>SHORT</option>
-                        <option value="medium" ${s.tagDistance === 'medium' ? 'selected' : ''}>MEDIUM</option>
-                        <option value="long" ${s.tagDistance === 'long' ? 'selected' : ''}>LONG</option>
-                      </select>
-                    </div>
-                    <label class="toggle-row"><span>Visual Tasks</span><input type="checkbox" data-toggle="visualTasks" ${s.visualTasks ? 'checked' : ''} /></label>
-                    <label class="toggle-row"><span>Confirm Ejects</span><input type="checkbox" data-toggle="confirmEjects" ${s.confirmEjects ? 'checked' : ''} /></label>
-                    <label class="toggle-row"><span>Anonymous Votes</span><input type="checkbox" data-toggle="anonymousVotes" ${s.anonymousVotes ? 'checked' : ''} /></label>
-                    <label class="toggle-row"><span>Fill Empty Seats (Bots)</span><input type="checkbox" data-toggle="botBackfill" ${s.botBackfill !== false ? 'checked' : ''} /></label>
-                    <label class="toggle-row"><span>Medic (Scan Body)</span><input type="checkbox" data-toggle="enableMedic" ${s.enableMedic ? 'checked' : ''} /></label>
-                    <label class="toggle-row"><span>Engineer (Timed Vent)</span><input type="checkbox" data-toggle="enableEngineer" ${s.enableEngineer ? 'checked' : ''} /></label>
-                    <label class="toggle-row"><span>Noisemaker (Alert)</span><input type="checkbox" data-toggle="enableNoisemaker" ${s.enableNoisemaker ? 'checked' : ''} /></label>
-                    <label class="toggle-row"><span>Shapeshifter (Morph)</span><input type="checkbox" data-toggle="enableShapeshifter" ${s.enableShapeshifter ? 'checked' : ''} /></label>
-                  </div>`
-            }
-          </div>
-          ${
-            isNetworked
-              ? `<div class="dock-section lobby-chat-sec">
-                  <div class="field-lbl">LOBBY CHAT</div>
-                  <div class="lobby-chat-list" data-lobby-chat-list>
-                    ${
-                      lobbyMessages.length === 0
-                        ? `<div class="lobby-chat-empty">Say hello to the crew...</div>`
-                        : lobbyMessages
-                            .slice(-16)
-                            .map(
-                              (m) =>
-                                `<div class="lobby-chat-row">${suitPortraitSvg(m.suitIndex, 16)}${m.f4tId ? profileIframeHtml('name', m.f4tId, { width: '68px', height: '15px', color: '#fde047', fontSize: '11px' }) : `<b>${esc(m.senderName)}:</b>`} <span>${esc(m.text)}</span></div>`
-                            )
-                            .join('')
-                    }
-                  </div>
-                  <form class="lobby-chat-form" data-lobby-chat-form>
-                    <input type="text" class="game-input lobby-chat-inp" data-lobby-chat-input maxlength="100" placeholder="Chat..." aria-label="Lobby chat message" value="${esc(prevDraft)}" />
-                    <button type="submit" class="btn-icon-sq lobby-chat-send" aria-label="Send lobby message">${iconSvg('send', 15)}</button>
-                  </form>
-                </div>`
-              : ''
-          }
+          ${this.lobbyTab === 'match' ? matchTabHtml : this.lobbyTab === 'style' ? styleTabHtml : rulesTabHtml}
         </div>
 
         <div class="dock-footer">
           ${
             isHost
               ? `<button type="button" class="btn-chunky btn-play start-btn" data-start>${iconSvg('play', 20)}<span>START MATCH</span></button>`
-              : `<div class="waiting-host">Waiting for host...</div>`
+              : `<div class="waiting-host">Waiting for host to start...</div>`
           }
         </div>
       </aside>
@@ -611,6 +697,11 @@ export class MenusOverlay {
     });
 
     const nameInp = this.lobbyEl.querySelector('[data-name]') as HTMLInputElement | null;
+    if (hadNameFocus && nameInp) {
+      nameInp.focus();
+      const pos = prevNameSel ?? nameInp.value.length;
+      nameInp.setSelectionRange(pos, pos);
+    }
     nameInp?.addEventListener('change', () => {
       this.cb.onUpdatePrefs({ playerName: nameInp.value.trim().slice(0, 14) || 'Pilot' });
     });
@@ -656,13 +747,13 @@ export class MenusOverlay {
           });
         } else if (mode === 'classic') {
           this.cb.onUpdateSettings({
-            playerCount: 8,
-            impostorCount: 2,
+            playerCount: 6,
+            impostorCount: 1,
             tasksPerPlayer: 4,
             commonTasks: 1,
-            visionMultiplier: 1,
-            eliminateCooldown: 22,
-            discussionTime: 15,
+            visionMultiplier: 1.1,
+            eliminateCooldown: 24,
+            discussionTime: 10,
             votingTime: 45,
             speedMultiplier: 1,
             visualTasks: true,
@@ -700,10 +791,12 @@ export class MenusOverlay {
       });
     });
 
-    this.lobbyEl.querySelectorAll('[data-mode]').forEach((b) => {
+    this.lobbyEl.querySelectorAll('[data-ltab]').forEach((b) => {
       b.addEventListener('click', () => {
-        this.showCustom = (b as HTMLElement).dataset.mode === 'custom';
-        this.renderLobby(prefs, players, roomCode, isHost);
+        this.lobbyTab = (b as HTMLElement).dataset.ltab as 'match' | 'style' | 'rules';
+        this.renderLobby(prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId);
+        const scroller = this.lobbyEl.querySelector('.dock-scroll');
+        if (scroller) scroller.scrollTop = 0;
       });
     });
 
@@ -767,17 +860,17 @@ export class MenusOverlay {
       .join(', ');
     const desc = isImp
       ? subRole === 'SHAPESHIFTER'
-        ? 'Morph into any crewmate to frame them.'
+        ? 'Morph into crewmates, sabotage systems, and avoid getting voted out.'
         : allies.length > 0
-          ? `Ally: ${allyNamesHtml}`
-          : 'Sabotage lights, core, comms, or doors.'
+          ? `Ally: ${allyNamesHtml} - Eliminate crew and sabotage.`
+          : 'Fake tasks, sabotage systems, and outnumber the crew.'
       : subRole === 'MEDIC'
-        ? 'Finish tasks and SCAN a downed body once.'
+        ? 'Finish tasks and SCAN one downed body to check when it happened.'
         : subRole === 'ENGINEER'
-          ? 'Finish tasks and use timed VENTS.'
+          ? 'Finish tasks and use timed VENTS to check rooms.'
           : subRole === 'NOISEMAKER'
-            ? 'Alerts the whole crew if you are downed.'
-            : 'Finish your tasks. Find the impostor.';
+            ? 'Finish tasks. Your location pings the crew if you are downed.'
+            : 'Finish your tasks or vote out the Impostor.';
 
     this.bannerEl.innerHTML = `
       <div class="reveal-card ${isImp ? 'is-imp' : 'is-crew'}">
@@ -866,6 +959,27 @@ export class MenusOverlay {
               (p) =>
                 `<div class="res-chip">${suitPortraitSvg(p.suitIndex, 42, p.visorTint, p.hat)}<span>${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '92px', height: '16px', color: '#f8fafc', fontSize: '12px', textAlign: 'center' }) : esc(p.name)}</span><small>IMPOSTOR</small></div>`
             )
+            .join('')}
+        </div>
+
+        <div class="results-scoreboard">
+          ${players
+            .map((p) => {
+              const isImp = res.impostorIds.includes(p.id);
+              const sub = p.subRole && p.subRole !== 'STANDARD' ? ` / ${p.subRole}` : '';
+              const status = p.alive ? 'ALIVE' : p.ejected ? 'EJECTED' : 'DOWN';
+              const done = p.tasks.length > 0 ? p.tasks.filter((t) => t.completed).length : (p.netTasksDone ?? 0);
+              const tot = p.tasks.length > 0 ? p.tasks.length : (p.netTasksTotal ?? 0);
+              const taskTxt = isImp ? 'FAKE' : tot > 0 ? `${done}/${tot}` : '-';
+              return `
+                <div class="sb-row ${isImp ? 'is-imp' : ''} ${!p.alive ? 'is-out' : ''}">
+                  <span class="sb-name">${suitPortraitSvg(p.suitIndex, 20, p.visorTint, p.hat)}<b>${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '88px', height: '15px', color: '#f8fafc', fontSize: '11px' }) : esc(p.name)}</b></span>
+                  <span class="sb-role">${isImp ? 'IMPOSTOR' : 'CREW'}${sub}</span>
+                  <span class="sb-tasks">${taskTxt}</span>
+                  <span class="sb-status">${status}</span>
+                </div>
+              `;
+            })
             .join('')}
         </div>
 
@@ -992,6 +1106,10 @@ export class MenusOverlay {
       this.closeSettings();
       this.cb.onBackToMenu();
     });
+  }
+
+  hasOpenModal(): boolean {
+    return !this.settingsEl.classList.contains('hidden') || !this.onlineEl.classList.contains('hidden');
   }
 
   closeSettings(): void {

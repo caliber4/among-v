@@ -38,9 +38,13 @@ export class MinimapOverlay {
         <div class="minimap-legend">
           <span><i class="dot dot-you"></i>You</span>
           <span><i class="dot dot-task"></i>Task</span>
+          <span><i class="dot dot-common"></i>Shared</span>
+          <span><i class="dot dot-visual"></i>Visual</span>
           <span><i class="dot dot-call"></i>Emergency</span>
-          <span><i class="dot dot-console"></i>Cams / Admin</span>
+          <span><i class="dot dot-cam"></i>Cameras</span>
+          <span><i class="dot dot-admin"></i>Admin</span>
           <span><i class="dot dot-alert"></i>Sabotage</span>
+          <span class="legend-key">M / ESC to close</span>
         </div>
       </div>
     `;
@@ -91,14 +95,15 @@ export class MinimapOverlay {
       ctx.fillRect(rm.rect.x * sx, rm.rect.y * sy, rm.rect.w * sx, rm.rect.h * sy);
       ctx.strokeRect(rm.rect.x * sx, rm.rect.y * sy, rm.rect.w * sx, rm.rect.h * sy);
 
-      ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
-      ctx.font = '700 13px ui-rounded, system-ui, sans-serif';
+      ctx.font = '800 12px ui-rounded, system-ui, sans-serif';
       ctx.textAlign = 'center';
-      const labelY =
-        rm.id === 'atrium'
-          ? (rm.rect.y + 34) * sy + 4
-          : (rm.rect.y + rm.rect.h / 2) * sy + 4;
-      ctx.fillText(rm.name, (rm.rect.x + rm.rect.w / 2) * sx, labelY);
+      const labelX = (rm.rect.x + rm.rect.w / 2) * sx;
+      const labelY = (rm.rect.y + 32) * sy + 4;
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(9, 15, 26, 0.85)';
+      ctx.strokeText(rm.name, labelX, labelY);
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.94)';
+      ctx.fillText(rm.name, labelX, labelY);
     }
 
     // Emergency icon
@@ -116,36 +121,59 @@ export class MinimapOverlay {
       ctx.strokeRect(c.x * sx - 4, c.y * sy - 4, 8, 8);
     }
 
-    // Local player tasks
+    // Local player tasks (normal circle, common diamond, visual ringed green)
     const local = engine.localPlayer;
     if (local && local.role === 'CREW') {
       for (const tk of local.tasks) {
         if (tk.completed) continue;
         const st = TASK_STATIONS.find((s) => s.id === tk.stationId);
         if (!st) continue;
-        ctx.fillStyle = '#fbbf24';
-        ctx.beginPath();
-        ctx.arc(st.x * sx, st.y * sy, 6 + pulse * 3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 1.8;
-        ctx.stroke();
+        const tx = st.x * sx;
+        const ty = st.y * sy;
+        const r = 6 + pulse * 2.5;
+        ctx.save();
+        if (st.common) {
+          ctx.translate(tx, ty);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillStyle = '#f97316';
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.8;
+          ctx.fillRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44);
+          ctx.strokeRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44);
+        } else {
+          ctx.fillStyle = st.visual ? '#22c55e' : '#fbbf24';
+          ctx.beginPath();
+          ctx.arc(tx, ty, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+        }
+        ctx.restore();
       }
     }
 
-    // Active sabotage marker
+    // Active sabotage markers (supports dual CORE locks A & B)
     if (engine.sabotage) {
-      const fx = engine.sabotage.fixX * sx;
-      const fy = engine.sabotage.fixY * sy;
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(fx, fy, 10 + pulse * 8, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = '#ef4444';
-      ctx.beginPath();
-      ctx.arc(fx, fy, 6, 0, Math.PI * 2);
-      ctx.fill();
+      const drawSabDot = (x: number, y: number) => {
+        const fx = x * sx;
+        const fy = y * sy;
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 10 + pulse * 8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(fx, fy, 6, 0, Math.PI * 2);
+        ctx.fill();
+      };
+      if (!engine.sabotage.fixedA) {
+        drawSabDot(engine.sabotage.fixX, engine.sabotage.fixY);
+      }
+      if (!engine.sabotage.fixedB && engine.sabotage.fixBX !== undefined && engine.sabotage.fixBY !== undefined) {
+        drawSabDot(engine.sabotage.fixBX, engine.sabotage.fixBY);
+      }
     }
 
     // Local player marker

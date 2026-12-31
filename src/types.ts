@@ -149,10 +149,10 @@ export const DEFAULT_SETTINGS: GameSettings = {
   impostorCount: 1,
   tasksPerPlayer: 4,
   commonTasks: 1,
-  visionMultiplier: 1.0,
-  eliminateCooldown: 20,
+  visionMultiplier: 1.1,
+  eliminateCooldown: 24,
   discussionTime: 10,
-  votingTime: 40,
+  votingTime: 45,
   speedMultiplier: 1.0,
   visualTasks: true,
   confirmEjects: true,
@@ -293,6 +293,14 @@ export interface PlayerTaskState {
   common?: boolean;
 }
 
+export interface DisguiseLook {
+  name: string;
+  suitIndex: number;
+  visorTint: VisorTint;
+  badgeStyle: BadgeStyle;
+  hat?: HatId;
+}
+
 export interface Player {
   id: string;
   f4tId?: string;
@@ -326,9 +334,12 @@ export interface Player {
   morphCooldown: number;
   morphTimer: number;
   disguisePlayerId: string | null; // Shapeshifter disguise target
+  disguiseLook?: DisguiseLook | null; // Server-masked visual disguise for non-allies
   emergenciesLeft: number;
   medicScanUsed: boolean;
   tasks: PlayerTaskState[];
+  netTasksDone?: number;
+  netTasksTotal?: number;
   // Animation states
   stepTimer: number;
   flashTimer: number;
@@ -406,6 +417,8 @@ export interface EjectionState {
   ejectedId: string | null;
   ejectedName: string | null;
   ejectedSuitIndex: number | null;
+  ejectedVisorTint?: VisorTint | null;
+  ejectedHat?: HatId | null;
   wasImpostor: boolean | null;
   impostorsRemaining?: number;
   reason: 'voted' | 'skip' | 'tie';
@@ -488,6 +501,7 @@ export interface SavedPrefs {
 export interface NetRoomSnapshot {
   code: string;
   hostId: string;
+  matchId?: number;
   phase: GamePhase;
   phaseEndsAt?: number;
   settings: GameSettings;
@@ -511,7 +525,14 @@ export interface NetRoomSnapshot {
     ejected?: boolean;
     inVentId: string | null;
     disguisePlayerId?: string | null;
+    disguiseLook?: DisguiseLook | null;
+    eliminateCooldown?: number;
+    ventCooldown?: number;
+    ventStayTimer?: number;
+    morphCooldown?: number;
+    morphTimer?: number;
     emergenciesLeft?: number;
+    medicScanUsed?: boolean;
     role?: Role;
     subRole?: SubRole;
     tasks?: PlayerTaskState[];
@@ -524,6 +545,7 @@ export interface NetRoomSnapshot {
   sabotageCooldown?: number;
   doorCooldown?: number;
   doorsClosedUntil?: number;
+  camWatchingCount?: number;
   tasksDone: number;
   tasksTotal: number;
   meeting: MeetingState | null;

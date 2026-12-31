@@ -74,10 +74,17 @@ export class TaskModal {
       onSnap: cb.onSnap,
       onError: cb.onError,
       onComplete: () => {
+        if (this.timeoutId !== null) {
+          window.clearTimeout(this.timeoutId);
+          this.timeoutId = null;
+        }
+        if (this.tickId !== null) {
+          window.clearInterval(this.tickId);
+          this.tickId = null;
+        }
         this.stampEl.classList.remove('hidden');
         cb.onComplete();
-        const doneTimer = window.setTimeout(() => this.close(), 420);
-        this.timeoutId = doneTimer;
+        this.timeoutId = window.setTimeout(() => this.close(), 420);
       },
     });
   }

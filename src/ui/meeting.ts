@@ -10,8 +10,8 @@ export interface MeetingCallbacks {
 }
 
 /**
- * High-contrast Cobalt Industrial Meeting Tablet with crisp ivory player plates,
- * two-tap Confirm + Cancel safety buttons, speaking highlight, SubRole badge,
+ * High-contrast Cobalt Industrial Meeting Tablet with clean player plates,
+ * instant one-tap voting, speaking highlight, SubRole badge,
  * animated Vote Reveal avatars, and Ghost-only chat channel.
  */
 export class MeetingOverlay {
@@ -27,10 +27,10 @@ export class MeetingOverlay {
   private chatInput: HTMLInputElement;
   private quickPanel: HTMLElement;
   private hintEl: HTMLElement;
+  private voteStatusEl: HTMLElement;
   private channelNote: HTMLElement;
   private hostSkipBtn: HTMLButtonElement;
   private cb: MeetingCallbacks;
-  private selectedId: string | null = null;
   private lastMsgKey = '';
   private lastGridKey = '';
   private quickGhostMode: boolean | null = null;
@@ -65,23 +65,28 @@ export class MeetingOverlay {
           </div>
         </div>
 
-        <div class="meeting-hint hidden" data-hint>Tap a player card to vote, or press SKIP.</div>
+        <div class="meeting-phase-bar" data-hint role="status">DISCUSSION - Share clues before voting opens</div>
 
         <div class="meeting-body">
           <div class="meeting-left">
             <div class="vote-grid" data-grid></div>
             <div class="vote-footer">
               <button type="button" class="btn-chunky btn-steel skip-btn" data-skip>SKIP VOTE</button>
+              <span class="vote-status-msg" data-vote-status></span>
               <div class="skip-tally" data-skip-tally></div>
             </div>
           </div>
 
           <div class="meeting-chat">
+            <div class="chat-head" data-chat-head>
+              <span>MEETING CHAT</span>
+              <span class="chat-count" data-chat-count></span>
+            </div>
             <div class="ghost-channel-note hidden" data-channel-note>GHOST CHANNEL (hidden from living crew)</div>
             <div class="chat-messages" data-chat-list></div>
             <div class="quick-wheel hidden" data-quick></div>
             <form class="chat-form" data-form>
-              <button type="button" class="btn-icon-sq quick-toggle" data-quick-toggle aria-label="Quick phrases">${iconSvg('chat', 18)}</button>
+              <button type="button" class="btn-chip quick-toggle" data-quick-toggle aria-label="Quick phrases" title="Quick phrases">${iconSvg('chat', 15)}<span>QUICK</span></button>
               <input type="text" class="game-input chat-input" data-input maxlength="100" placeholder="Type clue..." aria-label="Chat message" />
               <button type="submit" class="btn-icon-sq send-btn" aria-label="Send message">${iconSvg('send', 18)}</button>
             </form>
@@ -102,6 +107,7 @@ export class MeetingOverlay {
     this.chatInput = this.el.querySelector('[data-input]')!;
     this.quickPanel = this.el.querySelector('[data-quick]')!;
     this.hintEl = this.el.querySelector('[data-hint]')!;
+    this.voteStatusEl = this.el.querySelector('[data-vote-status]')!;
     this.channelNote = this.el.querySelector('[data-channel-note]')!;
     this.hostSkipBtn = this.el.querySelector('[data-host-skip]') as HTMLButtonElement;
     this.hostSkipBtn.addEventListener('click', () => this.cb.onHostSkipPhase?.());
@@ -111,30 +117,14 @@ export class MeetingOverlay {
 
   private bind(): void {
     this.gridEl.addEventListener('click', (e) => {
-      const target = e.target as HTMLElement;
-      const cancelBtn = target.closest('[data-cancel-vote]') as HTMLButtonElement | null;
-      if (cancelBtn) {
-        this.selectedId = null;
-        this.lastGridKey = '';
-        return;
-      }
-      const confirmBtn = target.closest('[data-confirm-vote]') as HTMLButtonElement | null;
-      if (confirmBtn) {
-        const pid = confirmBtn.dataset.confirmVote!;
-        this.selectedId = null;
-        this.lastGridKey = '';
-        this.cb.onVote(pid);
-        return;
-      }
-      const card = target.closest('.vote-card') as HTMLButtonElement | null;
+      const card = (e.target as HTMLElement).closest('.vote-card') as HTMLButtonElement | null;
       if (!card || card.disabled) return;
       const pid = card.dataset.pid!;
-      this.selectedId = this.selectedId === pid ? null : pid;
       this.lastGridKey = '';
+      this.cb.onVote(pid);
     });
 
     this.skipBtn.addEventListener('click', () => {
-      this.selectedId = null;
       this.lastGridKey = '';
       this.cb.onVote('SKIP');
     });
@@ -166,7 +156,6 @@ export class MeetingOverlay {
   show(visible: boolean): void {
     this.el.classList.toggle('hidden', !visible);
     if (!visible) {
-      this.selectedId = null;
       this.lastMsgKey = '';
       this.lastGridKey = '';
       this.skipTallyEl.innerHTML = '';
@@ -208,7 +197,40 @@ export class MeetingOverlay {
     this.ringFg.style.stroke = revealingVotes ? '#22c55e' : votingOpen ? (remMs < 10000 ? '#ef4444' : '#22c55e') : '#f59e0b';
     this.timerNumEl.textContent = revealingVotes ? 'OK' : String(Math.ceil(remMs / 1000));
 
-    this.hintEl.classList.toggle('hidden', !canVote || hints.voted);
+    const livingPlayers = engine.players.filter((p) => p.alive);
+    const votesCast = livingPlayers.filter((p) => Boolean(meeting.votes[p.id])).length;
+    const localVotedFor = local ? meeting.votes[local.id] : undefined;
+
+    this.hintEl.classList.remove('hidden', 'is-discuss', 'is-vote', 'is-done');
+    if (revealingVotes) {
+      this.hintEl.textContent = 'VOTE RESULTS - Counting votes...';
+      this.hintEl.classList.add('is-done');
+    } else if (!votingOpen) {
+      this.hintEl.textContent = 'DISCUSSION - Share clues. Voting opens when the timer ends.';
+      this.hintEl.classList.add('is-discuss');
+    } else if (!local?.alive) {
+      this.hintEl.textContent = `VOTING - ${votesCast}/${livingPlayers.length} voted (Ghosts observe)`;
+      this.hintEl.classList.add('is-vote');
+    } else if (localVotedFor) {
+      this.hintEl.textContent = `VOTE LOCKED - ${votesCast}/${livingPlayers.length} voted. Waiting for crew...`;
+      this.hintEl.classList.add('is-done');
+    } else if (hints.voted) {
+      this.hintEl.textContent = `VOTING - ${votesCast}/${livingPlayers.length} voted`;
+      this.hintEl.classList.add('is-vote');
+    } else {
+      this.hintEl.textContent = `VOTING - Tap a player card to vote, or press SKIP (${votesCast}/${livingPlayers.length})`;
+      this.hintEl.classList.add('is-vote');
+    }
+
+    this.voteStatusEl.textContent =
+      revealingVotes
+        ? ''
+        : localVotedFor === 'SKIP'
+          ? 'You skipped'
+          : localVotedFor
+            ? 'Vote locked'
+            : '';
+
     this.channelNote.classList.toggle('hidden', Boolean(local?.alive));
 
     const isGhost = Boolean(local && !local.alive);
@@ -220,7 +242,6 @@ export class MeetingOverlay {
         .join('');
     }
 
-    const localVotedFor = local ? meeting.votes[local.id] : undefined;
     this.skipBtn.disabled = !canVote;
     this.skipBtn.classList.toggle('is-chosen', localVotedFor === 'SKIP');
 
@@ -234,7 +255,6 @@ export class MeetingOverlay {
     const gridKey = [
       canVote ? '1' : '0',
       revealingVotes ? 'R' : 'N',
-      this.selectedId ?? '',
       localVotedFor ?? '',
       speakerId,
       engine.players.map((p) => `${p.id}:${p.alive ? 1 : 0}:${meeting.votes[p.id] ?? ''}`).join(','),
@@ -242,12 +262,14 @@ export class MeetingOverlay {
 
     if (gridKey !== this.lastGridKey) {
       this.lastGridKey = gridKey;
-      const cardsHtml = engine.players
+      // Show living players first so active suspects are effortless to scan
+      const ordered = [...engine.players].sort((a, b) => Number(b.alive) - Number(a.alive));
+      const cardsHtml = ordered
         .map((p) => {
           const suit = SUIT_PALETTES[p.suitIndex] ?? SUIT_PALETTES[0];
           const voted = Boolean(meeting.votes[p.id]);
           const isCaller = p.id === meeting.callerId;
-          const isSelected = canVote && this.selectedId === p.id;
+          const isMyPick = localVotedFor === p.id && !revealingVotes;
           const isSpeaking = p.id === speakerId && p.alive;
           const isAllyImp = local?.role === 'IMPOSTOR' && p.role === 'IMPOSTOR';
           const mySubTag = p.isLocal && p.subRole !== 'STANDARD' ? p.subRole : '';
@@ -256,20 +278,26 @@ export class MeetingOverlay {
             : [];
 
           const cardStyle = p.cardStyle ?? 'ivory';
+          const isDarkCard = cardStyle === 'stars';
           return `
-            <div class="vote-card-wrap ${!p.alive ? 'is-down' : ''} ${isSelected ? 'is-selected' : ''} ${isSpeaking ? 'is-speaking' : ''}">
-              <button type="button" class="vote-card card-${cardStyle}" data-pid="${p.id}" ${!canVote || !p.alive ? 'disabled' : ''}>
-                <div class="vote-avatar" style="background:${suit.body}22;border-color:${suit.body}">${suitPortraitSvg(p.suitIndex, 38, p.visorTint, p.hat)}</div>
+            <div class="vote-card-wrap ${!p.alive ? 'is-down' : ''} ${isMyPick ? 'is-my-pick' : ''} ${isSpeaking ? 'is-speaking' : ''}">
+              <button type="button" class="vote-card card-${cardStyle}" style="--suit-c:${suit.body}" data-pid="${p.id}" ${!canVote || !p.alive ? 'disabled' : ''}>
+                <div class="vote-avatar" style="background:${suit.body}22;border-color:${suit.body}">${suitPortraitSvg(p.suitIndex, 34, p.visorTint, p.hat)}</div>
                 <div class="vote-info">
-                  <span class="vote-name ${isAllyImp ? 'imp-name' : ''}">${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '108px', height: '18px', fontSize: '12px', color: isAllyImp ? '#b91c1c' : cardStyle === 'stars' ? '#f8fafc' : '#0f172a' }) : escapeHtml(p.name)}${mySubTag ? ` <em>${mySubTag}</em>` : ''}</span>
-                  <span class="vote-suit">${suit.name}</span>
+                  <span class="vote-name ${isAllyImp ? 'imp-name' : ''}">${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '112px', height: '18px', fontSize: '13px', color: isAllyImp ? '#ef4444' : isDarkCard ? '#f8fafc' : '#0f172a' }) : escapeHtml(p.name)}</span>
+                  <div class="vote-meta-row">
+                    <span class="vote-suit">${suit.name}</span>
+                    ${p.isLocal ? `<em class="you-tag">YOU</em>` : ''}
+                    ${mySubTag ? `<em class="sub-role-tag">${mySubTag}</em>` : ''}
+                    ${!p.alive ? `<em class="out-tag">OUT</em>` : ''}
+                  </div>
                   ${
                     voters.length > 0
                       ? `<div class="voter-pips">${voters
                           .map((v) =>
                             engine.settings.anonymousVotes
                               ? `<span class="anon-vote-dot" title="Anonymous vote">?</span>`
-                              : `<span class="voter-pip" title="${escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 20, v.visorTint, v.hat)}</span>`
+                              : `<span class="voter-pip" title="${escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 18, v.visorTint, v.hat)}</span>`
                           )
                           .join('')}</div>`
                       : ''
@@ -277,19 +305,12 @@ export class MeetingOverlay {
                 </div>
                 <div class="vote-badges">
                   ${isCaller ? `<span class="badge-caller" title="Called meeting">${iconSvg('report', 12)}</span>` : ''}
+                  ${isMyPick ? `<span class="badge-my-pick" title="Your vote">${iconSvg('check', 12)}</span>` : ''}
                   ${voted && p.alive && !revealingVotes ? `<span class="badge-voted">VOTED</span>` : ''}
-                  ${!p.alive ? `<span class="badge-out">${iconSvg('close', 16)}</span>` : ''}
+                  ${!p.alive ? `<span class="badge-out">${iconSvg('close', 14)}</span>` : ''}
                   ${revealingVotes && voters.length > 0 ? `<span class="badge-tally">${voters.length}</span>` : ''}
                 </div>
               </button>
-              ${
-                isSelected
-                  ? `<div class="vote-confirm-pair">
-                      <button type="button" class="confirm-vote-btn" data-confirm-vote="${p.id}" aria-label="Confirm vote for ${escapeHtml(p.name)}">${iconSvg('check', 18)}</button>
-                      <button type="button" class="cancel-vote-btn" data-cancel-vote aria-label="Cancel vote">${iconSvg('close', 16)}</button>
-                    </div>`
-                  : ''
-              }
             </div>
           `;
         })
@@ -315,6 +336,9 @@ export class MeetingOverlay {
 
     const msgKey = `${visibleMsgs.length}:${visibleMsgs[visibleMsgs.length - 1]?.id ?? ''}:${visibleMsgs[0]?.id ?? ''}`;
     if (msgKey !== this.lastMsgKey) {
+      const chatCountEl = this.el.querySelector('[data-chat-count]');
+      const playerMsgCount = visibleMsgs.filter((m) => !m.system).length;
+      if (chatCountEl) chatCountEl.textContent = playerMsgCount > 0 ? String(playerMsgCount) : '';
       const wasNearBottom =
         this.chatListEl.scrollHeight - this.chatListEl.scrollTop - this.chatListEl.clientHeight < 64;
       this.lastMsgKey = msgKey;
@@ -326,15 +350,15 @@ export class MeetingOverlay {
           const suit = SUIT_PALETTES[m.suitIndex] ?? SUIT_PALETTES[0];
           const isMe = m.senderId === local?.id;
           const nameHtml = m.senderF4tId
-            ? profileIframeHtml('name', m.senderF4tId, { width: '96px', height: '15px', fontSize: '11px', color: isMe ? '#9a3412' : '#0f172a' })
+            ? profileIframeHtml('name', m.senderF4tId, { width: '96px', height: '15px', fontSize: '11px', color: isMe ? '#1d4ed8' : '#0f172a' })
             : escapeHtml(m.senderName);
           return `
             <div class="chat-msg ${isMe ? 'is-me' : ''} ${m.channel === 'ghost' ? 'is-ghost' : ''}">
-              <span class="chat-dot" style="background:${suit.body}"></span>
+              ${isMe ? '' : `<span class="chat-dot" style="background:${suit.body}"></span>`}
               <div class="chat-bubble">
-                <strong>${nameHtml}${m.channel === 'ghost' ? ' (GHOST)' : ''}</strong>
+                <strong>${isMe ? 'You' : nameHtml}${m.channel === 'ghost' ? ' (GHOST)' : ''}</strong>
                 <div class="chat-text">
-                  ${m.iconId ? `<span class="chat-icon">${quickIconSvg(m.iconId, 15)}</span>` : ''}
+                  ${m.iconId ? `<span class="chat-icon">${quickIconSvg(m.iconId, 14)}</span>` : ''}
                   <span>${escapeHtml(m.text)}</span>
                 </div>
               </div>

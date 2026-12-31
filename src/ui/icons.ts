@@ -39,7 +39,9 @@ export function iconSvg(
     | 'alert'
     | 'bolt'
     | 'refresh'
-    | 'back',
+    | 'back'
+    | 'help'
+    | 'eye',
   size = 24
 ): string {
   // Chunky, bold-filled vector silhouettes with crisp contrast for game HUD readability
@@ -86,6 +88,10 @@ export function iconSvg(
       return `<svg ${stroke}><path d="M20 11a8 8 0 1 1-2.3-5.7L20 7.5"/><path d="M20 3v4.5h-4.5"/></svg>`;
     case 'back':
       return `<svg ${stroke}><path d="M15 5l-7 7 7 7"/></svg>`;
+    case 'help':
+      return `<svg ${stroke}><circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.6 2.6 0 1 1 4 2.2c-1 .6-1.4 1.1-1.4 2.1"/><circle cx="12" cy="17.2" r="1.2" fill="currentColor" stroke="none"/></svg>`;
+    case 'eye':
+      return `<svg ${stroke}><path d="M2.2 12s3.8-6.2 9.8-6.2S21.8 12 21.8 12s-3.8 6.2-9.8 6.2S2.2 12 2.2 12z"/><circle cx="12" cy="12" r="2.8" fill="currentColor" stroke="none"/></svg>`;
   }
 }
 

@@ -1,4 +1,4 @@
-import { BadgeStyle, CareerStats, CardStyle, DEFAULT_SETTINGS, HatId, SavedPrefs, VisorTint } from '../types';
+import { BadgeStyle, CareerStats, CardStyle, DEFAULT_SETTINGS, GameSettings, HatId, SavedPrefs, TagDistanceMode, TaskBarMode, VisorTint } from '../types';
 
 const STORAGE_KEY = 'amongv_prefs_v3';
 const LEGACY_KEY = 'starcrew_prefs_v2';
@@ -8,6 +8,49 @@ const VALID_TINTS: VisorTint[] = ['sky', 'gold', 'rose', 'mint', 'violet'];
 const VALID_BADGES: BadgeStyle[] = ['solid', 'outline', 'glow'];
 const VALID_HATS: HatId[] = ['auto', 'none', 'antenna', 'crown', 'sprout', 'cap', 'halo', 'beanie'];
 const VALID_CARDS: CardStyle[] = ['ivory', 'stripes', 'stars', 'grid', 'hazard', 'circuit'];
+const VALID_TASK_BAR: TaskBarMode[] = ['always', 'meetings', 'never'];
+const VALID_TAG_DIST: TagDistanceMode[] = ['short', 'medium', 'long'];
+
+function clampNum(v: unknown, min: number, max: number, fallback: number, round = false): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  const c = Math.max(min, Math.min(max, n));
+  return round ? Math.round(c) : c;
+}
+
+export function sanitizeGameSettings(raw: Partial<GameSettings> | undefined): GameSettings {
+  const s = raw ?? {};
+  const playerCount = clampNum(s.playerCount, 4, 10, DEFAULT_SETTINGS.playerCount, true);
+  const maxImp = Math.max(1, Math.min(3, Math.floor((playerCount - 1) / 2)));
+  return {
+    playerCount,
+    impostorCount: clampNum(s.impostorCount, 1, maxImp, DEFAULT_SETTINGS.impostorCount, true),
+    tasksPerPlayer: clampNum(s.tasksPerPlayer, 3, 7, DEFAULT_SETTINGS.tasksPerPlayer, true),
+    commonTasks: clampNum(s.commonTasks, 0, 2, DEFAULT_SETTINGS.commonTasks, true),
+    visionMultiplier: clampNum(s.visionMultiplier, 0.6, 1.5, DEFAULT_SETTINGS.visionMultiplier),
+    eliminateCooldown: clampNum(s.eliminateCooldown, 10, 45, DEFAULT_SETTINGS.eliminateCooldown, true),
+    discussionTime: clampNum(s.discussionTime, 0, 30, DEFAULT_SETTINGS.discussionTime, true),
+    votingTime: clampNum(s.votingTime, 15, 90, DEFAULT_SETTINGS.votingTime, true),
+    speedMultiplier: clampNum(s.speedMultiplier, 0.8, 1.4, DEFAULT_SETTINGS.speedMultiplier),
+    visualTasks: typeof s.visualTasks === 'boolean' ? s.visualTasks : DEFAULT_SETTINGS.visualTasks,
+    confirmEjects: typeof s.confirmEjects === 'boolean' ? s.confirmEjects : DEFAULT_SETTINGS.confirmEjects,
+    anonymousVotes: typeof s.anonymousVotes === 'boolean' ? s.anonymousVotes : DEFAULT_SETTINGS.anonymousVotes,
+    taskBarUpdates:
+      s.taskBarUpdates && VALID_TASK_BAR.includes(s.taskBarUpdates)
+        ? s.taskBarUpdates
+        : DEFAULT_SETTINGS.taskBarUpdates,
+    tagDistance:
+      s.tagDistance && VALID_TAG_DIST.includes(s.tagDistance)
+        ? s.tagDistance
+        : DEFAULT_SETTINGS.tagDistance,
+    emergencyMeetings: clampNum(s.emergencyMeetings, 0, 3, DEFAULT_SETTINGS.emergencyMeetings, true),
+    botBackfill: typeof s.botBackfill === 'boolean' ? s.botBackfill : DEFAULT_SETTINGS.botBackfill,
+    enableMedic: typeof s.enableMedic === 'boolean' ? s.enableMedic : DEFAULT_SETTINGS.enableMedic,
+    enableEngineer: typeof s.enableEngineer === 'boolean' ? s.enableEngineer : DEFAULT_SETTINGS.enableEngineer,
+    enableNoisemaker: typeof s.enableNoisemaker === 'boolean' ? s.enableNoisemaker : DEFAULT_SETTINGS.enableNoisemaker,
+    enableShapeshifter: typeof s.enableShapeshifter === 'boolean' ? s.enableShapeshifter : DEFAULT_SETTINGS.enableShapeshifter,
+  };
+}
 
 export function getDefaultPrefs(): SavedPrefs {
   return {
@@ -67,10 +110,7 @@ export function loadPrefs(): SavedPrefs {
         interacted: Boolean(parsed.hintsSeen?.interacted),
         voted: Boolean(parsed.hintsSeen?.voted),
       },
-      settings: {
-        ...DEFAULT_SETTINGS,
-        ...(parsed.settings ?? {}),
-      },
+      settings: sanitizeGameSettings(parsed.settings),
     };
   } catch {
     return base;

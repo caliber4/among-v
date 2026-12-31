@@ -56,7 +56,7 @@ export class StationConsolesOverlay {
 
         <div class="admin-panel hidden" data-admin-wrap>
           <canvas class="admin-canvas" width="720" height="456"></canvas>
-          <div class="admin-note">Live anonymous occupancy sensors across Aegis Station rooms.</div>
+          <div class="admin-note">Live room counts (names hidden, includes downed bodies). Press Esc to close.</div>
         </div>
       </div>
     `;

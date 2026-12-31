@@ -1,4 +1,5 @@
-import { WALL_SEGMENTS } from './mapData';
+import { DoorState } from '../types';
+import { DOORS, WALL_SEGMENTS } from './mapData';
 
 const RAY_COUNT = 72;
 const polyX = new Float32Array(RAY_COUNT);
@@ -27,10 +28,41 @@ function intersectRaySegment(
   return maxDist;
 }
 
+function intersectClosedDoors(
+  ox: number,
+  oy: number,
+  dx: number,
+  dy: number,
+  maxDist: number,
+  doors?: readonly DoorState[]
+): number {
+  if (!doors) return maxDist;
+  let best = maxDist;
+  for (let i = 0; i < doors.length; i++) {
+    const ds = doors[i];
+    if (!ds.closed && ds.progress < 0.6) continue;
+    const def = DOORS[i];
+    if (!def) continue;
+    const x1 = def.vertical ? def.x + def.w / 2 : def.x;
+    const y1 = def.vertical ? def.y : def.y + def.h / 2;
+    const x2 = def.vertical ? def.x + def.w / 2 : def.x + def.w;
+    const y2 = def.vertical ? def.y + def.h : def.y + def.h / 2;
+    const d = intersectRaySegment(ox, oy, dx, dy, x1, y1, x2, y2, best);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
 /**
- * Checks clean line-of-sight between two world points against station walls.
+ * Checks clean line-of-sight between two world points against station walls and sealed doors.
  */
-export function hasLineOfSight(ax: number, ay: number, bx: number, by: number): boolean {
+export function hasLineOfSight(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  doors?: readonly DoorState[]
+): boolean {
   const vx = bx - ax;
   const vy = by - ay;
   const dist = Math.hypot(vx, vy);
@@ -43,6 +75,9 @@ export function hasLineOfSight(ax: number, ay: number, bx: number, by: number): 
       return false;
     }
   }
+  if (intersectClosedDoors(ax, ay, dx, dy, dist, doors) < dist - 2) {
+    return false;
+  }
   return true;
 }
 
@@ -52,7 +87,8 @@ export function hasLineOfSight(ax: number, ay: number, bx: number, by: number): 
 export function computeVisibilityPolygon(
   ox: number,
   oy: number,
-  radius: number
+  radius: number,
+  doors?: readonly DoorState[]
 ): { xs: Float32Array; ys: Float32Array; count: number } {
   const rPad = radius + 40;
   for (let i = 0; i < RAY_COUNT; i++) {
@@ -74,6 +110,7 @@ export function computeVisibilityPolygon(
       const d = intersectRaySegment(ox, oy, dx, dy, s.x1, s.y1, s.x2, s.y2, best);
       if (d < best) best = d;
     }
+    best = intersectClosedDoors(ox, oy, dx, dy, best, doors);
     polyX[i] = ox + dx * best;
     polyY[i] = oy + dy * best;
   }

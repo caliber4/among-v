@@ -194,9 +194,17 @@ function createWiresTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTas
     }
   };
 
+  const onCancel = () => {
+    if (draggingLeft === null) return;
+    draggingLeft = null;
+    lastDragEndAt = performance.now();
+    renderLines();
+  };
+
   board.addEventListener('pointerdown', onDown);
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onCancel);
   board.addEventListener('click', onClick);
   renderLines();
 
@@ -205,6 +213,7 @@ function createWiresTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTas
       board.removeEventListener('pointerdown', onDown);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
       board.removeEventListener('click', onClick);
       timers.forEach((id) => window.clearTimeout(id));
     },
@@ -219,13 +228,14 @@ function createSequenceTask(container: HTMLElement, cb: MiniTaskCallbacks): Mini
   const timers: number[] = [];
 
   container.innerHTML = `
-    <div class="task-hint">Tap 1 to 8 in order</div>
+    <div class="task-hint" data-seq-hint>Tap 1 to 8 in order (Next: <strong>1</strong>)</div>
     <div class="seq-grid metal-panel">
       ${nums.map((n) => `<button type="button" class="seq-btn" data-num="${n}">${n}</button>`).join('')}
     </div>
   `;
 
   const grid = container.querySelector('.seq-grid') as HTMLElement;
+  const seqHint = container.querySelector('[data-seq-hint]') as HTMLElement;
   const onClick = (e: MouseEvent) => {
     if (done) return;
     const btn = (e.target as HTMLElement).closest('.seq-btn') as HTMLButtonElement | null;
@@ -235,6 +245,8 @@ function createSequenceTask(container: HTMLElement, cb: MiniTaskCallbacks): Mini
       btn.classList.add('seq-done');
       btn.disabled = true;
       expected++;
+      if (expected <= 8) seqHint.innerHTML = `Tap 1 to 8 in order (Next: <strong>${expected}</strong>)`;
+      else seqHint.textContent = 'SEQUENCE COMPLETE';
       (cb.onSnap ?? cb.onTick)();
       if (expected > 8) {
         done = true;
@@ -450,7 +462,7 @@ function createFuelTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTask
   let done = false;
 
   container.innerHTML = `
-    <div class="task-hint">Hold FILL until tank reaches green</div>
+    <div class="task-hint">Hold FILL until tank hits green (82-100%)</div>
     <div class="fuel-wrap metal-panel">
       <div class="fuel-tank">
         <div class="fuel-band"></div>
@@ -601,10 +613,17 @@ function createKeycardTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniT
     }
   };
 
+  const onCancel = () => {
+    if (!dragging || done) return;
+    dragging = false;
+    resetCard('Swipe cancelled. Try again.', false);
+  };
+
   card.addEventListener('pointerdown', onDown);
   card.addEventListener('keydown', onKey);
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onCancel);
 
   return {
     destroy: () => {
@@ -612,6 +631,7 @@ function createKeycardTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniT
       card.removeEventListener('keydown', onKey);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
     },
   };
 }
@@ -762,7 +782,8 @@ function createSignalTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTa
     const matched = Math.abs(freq - targetFreq) < 0.05 && Math.abs(phase - targetPhase) <= 0.5;
     if (matched) {
       holdMatch += dt;
-      hint.textContent = 'LOCKING SIGNAL...';
+      const pct = Math.min(100, Math.round((holdMatch / 0.65) * 100));
+      hint.textContent = `LOCKING SIGNAL... ${pct}%`;
       hint.classList.add('status-ok');
       if (holdMatch >= 0.65) {
         done = true;

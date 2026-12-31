@@ -148,7 +148,9 @@ export class MultiplayerClient {
       };
 
       ws.onerror = () => {
-        this.cb.onStatus('Server offline. Playing local mode.');
+        if (!this.roomCode) {
+          this.cb.onStatus('Server offline. Playing local mode.');
+        }
       };
 
       ws.onclose = () => {
@@ -199,6 +201,10 @@ export class MultiplayerClient {
 
   sendReport(bodyId: string): void {
     this.send({ type: 'report', bodyId });
+  }
+
+  sendScanBody(bodyId: string): void {
+    this.send({ type: 'scan_body', bodyId });
   }
 
   sendSabotage(kind: SabotageKind): void {
@@ -260,6 +266,10 @@ export class MultiplayerClient {
     this.send({ type: 'lobby_chat', text });
   }
 
+  sendWatchCams(active: boolean): void {
+    this.send({ type: 'watch_cams', active });
+  }
+
   private send(payload: unknown): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));
@@ -298,8 +308,14 @@ export class MultiplayerClient {
     if (sendLeave) {
       this.roomCode = null;
       this.playerId = null;
+      this.reconnectToken = null;
       this.retryCount = 0;
       this.rttMs = null;
+      try {
+        window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
     }
   }
 }
