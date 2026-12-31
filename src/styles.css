@@ -2542,3 +2542,43 @@ input:focus-visible,
   overflow: hidden;
   pointer-events: none;
 }
+
+.dock-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.btn-amber-solid {
+  background: var(--amber);
+  color: #451a03;
+}
+
+.meeting-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.host-skip-btn {
+  background: var(--amber);
+  color: #451a03;
+  font-size: 10px;
+  font-weight: 900;
+  padding: 5px 9px;
+}
+
+.results-countdown {
+  font-size: 12px;
+  font-weight: 800;
+  color: #fde047;
+  margin: 4px 0 8px;
+  font-variant-numeric: tabular-nums;
+}

@@ -19,6 +19,7 @@ export function getDefaultPrefs(): SavedPrefs {
     cardStyle: 'ivory',
     sfxEnabled: true,
     musicEnabled: true,
+    masterVolume: 0.7,
     hapticsEnabled: true,
     colorblindLabels: false,
     hintsSeen: {
@@ -54,6 +55,10 @@ export function loadPrefs(): SavedPrefs {
       cardStyle: parsed.cardStyle && VALID_CARDS.includes(parsed.cardStyle) ? parsed.cardStyle : base.cardStyle,
       sfxEnabled: typeof parsed.sfxEnabled === 'boolean' ? parsed.sfxEnabled : base.sfxEnabled,
       musicEnabled: typeof parsed.musicEnabled === 'boolean' ? parsed.musicEnabled : base.musicEnabled,
+      masterVolume:
+        typeof parsed.masterVolume === 'number' && Number.isFinite(parsed.masterVolume)
+          ? Math.max(0, Math.min(1, parsed.masterVolume))
+          : base.masterVolume,
       hapticsEnabled: typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : base.hapticsEnabled,
       colorblindLabels:
         !migrated && typeof parsed.colorblindLabels === 'boolean' ? parsed.colorblindLabels : false,

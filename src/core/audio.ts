@@ -41,15 +41,41 @@ export class SoundEngine {
   private sfxEnabled = true;
   private musicEnabled = true;
   private hapticsEnabled = true;
+  private masterVolume = 0.7;
   private forceMuted = false;
   private currentRoomId = 'atrium';
   private lastBeatMs = 0;
 
-  configure(sfx: boolean, music: boolean, haptics: boolean): void {
+  private get effectiveGain(): number {
+    return this.forceMuted ? 0 : Math.max(0, Math.min(1, this.masterVolume)) * 0.6;
+  }
+
+  configure(sfx: boolean, music: boolean, haptics: boolean, masterVolume?: number): void {
     this.sfxEnabled = sfx;
     this.musicEnabled = music;
     this.hapticsEnabled = haptics;
+    if (masterVolume !== undefined && Number.isFinite(masterVolume)) {
+      this.masterVolume = Math.max(0, Math.min(1, masterVolume));
+    }
+    if (this.masterGain && this.ctx) {
+      try {
+        this.masterGain.gain.setTargetAtTime(this.effectiveGain, this.ctx.currentTime, 0.03);
+      } catch {
+        // Safe no-op
+      }
+    }
     this.updateAmbientState();
+  }
+
+  setMasterVolume(volume: number): void {
+    this.masterVolume = Math.max(0, Math.min(1, volume));
+    if (this.masterGain && this.ctx) {
+      try {
+        this.masterGain.gain.setTargetAtTime(this.effectiveGain, this.ctx.currentTime, 0.03);
+      } catch {
+        // Safe no-op
+      }
+    }
   }
 
   /** Required for Free4Talk DISPLAY_MODE === 'MINIMIZED' compliance. */
@@ -58,7 +84,7 @@ export class SoundEngine {
     if (muted) this.clearAlarmTimers();
     if (this.masterGain && this.ctx) {
       try {
-        this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.42, this.ctx.currentTime, 0.04);
+        this.masterGain.gain.setTargetAtTime(this.effectiveGain, this.ctx.currentTime, 0.04);
       } catch {
         // Safe no-op
       }
@@ -76,7 +102,7 @@ export class SoundEngine {
         if (!AudioCtx) return;
         this.ctx = new AudioCtx();
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = this.forceMuted ? 0 : 0.42;
+        this.masterGain.gain.value = this.effectiveGain;
         this.masterGain.connect(this.ctx.destination);
       }
       if (this.ctx.state === 'suspended') {

@@ -41,6 +41,8 @@ export interface MenuCallbacks {
   onPlayAgain: () => void;
   onReturnLobby: () => void;
   onResetHints: () => void;
+  onResetStats?: () => void;
+  onEndMatch?: () => void;
   onKickPlayer?: (targetId: string) => void;
   onCopyRoomCode?: (code: string) => void;
   onLobbyChat?: (text: string) => void;
@@ -63,6 +65,7 @@ export class MenusOverlay {
   private cb: MenuCallbacks;
   private showCustom = false;
   private ejectTextTimer: number | null = null;
+  private resultsTimer: number | null = null;
   private lastOnlineStatus: string | null = null;
 
   constructor(parent: HTMLElement, cb: MenuCallbacks) {
@@ -390,7 +393,10 @@ export class MenusOverlay {
             </div>
             <span class="dock-count">${players.length}/${s.playerCount} CREW${isNetworked ? ` <b class="online-role-pill">${isHost ? 'HOST' : 'GUEST'}</b>${!isF4T && pingMs !== null ? ` <b class="online-ping-pill">${pingMs}ms</b>` : ''}` : ''}</span>
           </div>
-          <button type="button" class="btn-icon-sq" data-settings aria-label="Settings">${iconSvg('settings', 18)}</button>
+          <div class="dock-top-actions">
+            <button type="button" class="btn-icon-sq" data-lobby-howto aria-label="How to play" title="How to play">${iconSvg('alert', 17)}</button>
+            <button type="button" class="btn-icon-sq" data-settings aria-label="Settings" title="Settings">${iconSvg('settings', 18)}</button>
+          </div>
         </div>
 
         <div class="dock-scroll">
@@ -499,6 +505,7 @@ export class MenusOverlay {
                     ${sliderRow('discussionTime', 'Discussion', s.discussionTime, 0, 30, 5, 's')}
                     ${sliderRow('votingTime', 'Voting Time', s.votingTime, 15, 90, 5, 's')}
                     ${sliderRow('speedMultiplier', 'Walk Speed', s.speedMultiplier, 0.8, 1.4, 0.1, 'x')}
+                    ${sliderRow('emergencyMeetings', 'Emergency Calls', s.emergencyMeetings, 0, 3, 1, '')}
                     <div class="select-row">
                       <span>Task Bar</span>
                       <select data-select="taskBarUpdates" class="game-select">
@@ -518,6 +525,7 @@ export class MenusOverlay {
                     <label class="toggle-row"><span>Visual Tasks</span><input type="checkbox" data-toggle="visualTasks" ${s.visualTasks ? 'checked' : ''} /></label>
                     <label class="toggle-row"><span>Confirm Ejects</span><input type="checkbox" data-toggle="confirmEjects" ${s.confirmEjects ? 'checked' : ''} /></label>
                     <label class="toggle-row"><span>Anonymous Votes</span><input type="checkbox" data-toggle="anonymousVotes" ${s.anonymousVotes ? 'checked' : ''} /></label>
+                    <label class="toggle-row"><span>Fill Empty Seats (Bots)</span><input type="checkbox" data-toggle="botBackfill" ${s.botBackfill !== false ? 'checked' : ''} /></label>
                     <label class="toggle-row"><span>Medic (Scan Body)</span><input type="checkbox" data-toggle="enableMedic" ${s.enableMedic ? 'checked' : ''} /></label>
                     <label class="toggle-row"><span>Engineer (Timed Vent)</span><input type="checkbox" data-toggle="enableEngineer" ${s.enableEngineer ? 'checked' : ''} /></label>
                     <label class="toggle-row"><span>Noisemaker (Alert)</span><input type="checkbox" data-toggle="enableNoisemaker" ${s.enableNoisemaker ? 'checked' : ''} /></label>
@@ -562,7 +570,8 @@ export class MenusOverlay {
     `;
 
     this.lobbyEl.querySelector('[data-back]')?.addEventListener('click', () => this.cb.onBackToMenu());
-    this.lobbyEl.querySelector('[data-settings]')?.addEventListener('click', () => this.openSettings(prefs));
+    this.lobbyEl.querySelector('[data-lobby-howto]')?.addEventListener('click', () => this.openHowToModal());
+    this.lobbyEl.querySelector('[data-settings]')?.addEventListener('click', () => this.openSettings(prefs, false, isHost));
     this.lobbyEl.querySelector('[data-start]')?.addEventListener('click', () => this.cb.onStartMatch());
     this.lobbyEl.querySelector('[data-copy-code]')?.addEventListener('click', (e) => {
       const code = (e.currentTarget as HTMLElement).dataset.copyCode;
@@ -719,6 +728,7 @@ export class MenusOverlay {
           | 'visualTasks'
           | 'confirmEjects'
           | 'anonymousVotes'
+          | 'botBackfill'
           | 'enableMedic'
           | 'enableEngineer'
           | 'enableNoisemaker'
@@ -752,11 +762,14 @@ export class MenusOverlay {
             : subRole === 'SHAPESHIFTER'
               ? ' - SHIFTER'
               : '';
+    const allyNamesHtml = allies
+      .map((a) => (a.f4tId ? profileIframeHtml('name', a.f4tId, { width: '90px', height: '16px', color: '#fca5a5', fontSize: '12px' }) : esc(a.name)))
+      .join(', ');
     const desc = isImp
       ? subRole === 'SHAPESHIFTER'
         ? 'Morph into any crewmate to frame them.'
         : allies.length > 0
-          ? `Ally: ${allies.map((a) => a.name).join(', ')}`
+          ? `Ally: ${allyNamesHtml}`
           : 'Sabotage lights, core, comms, or doors.'
       : subRole === 'MEDIC'
         ? 'Finish tasks and SCAN a downed body once.'
@@ -771,7 +784,7 @@ export class MenusOverlay {
         <div class="reveal-kicker">${isImp ? 'SECRET ASSIGNMENT' : 'STATION CREW'}</div>
         <h2 class="reveal-title">${isImp ? 'IMPOSTOR' : `CREWMATE${subTag}`}</h2>
         <div class="reveal-avatar">${suitPortraitSvg(suitIndex, 88, visorTint)}</div>
-        <p class="reveal-sub">${esc(desc)}</p>
+        <p class="reveal-sub">${isImp && allies.length > 0 ? desc : esc(desc)}</p>
       </div>
     `;
     this.bannerEl.classList.remove('hidden');
@@ -830,7 +843,8 @@ export class MenusOverlay {
     }
   }
 
-  showResults(res: MatchResult, players: Player[], localRole: Role): void {
+  showResults(res: MatchResult, players: Player[], localRole: Role, autoResetSec = 20): void {
+    this.clearResultsTimer();
     const won = res.winner === localRole;
     const imps = players.filter((p) => res.impostorIds.includes(p.id));
     const reasonText: Record<MatchResult['reason'], string> = {
@@ -850,7 +864,7 @@ export class MenusOverlay {
           ${imps
             .map(
               (p) =>
-                `<div class="res-chip">${suitPortraitSvg(p.suitIndex, 42, p.visorTint)}<span>${esc(p.name)}</span><small>IMPOSTOR</small></div>`
+                `<div class="res-chip">${suitPortraitSvg(p.suitIndex, 42, p.visorTint, p.hat)}<span>${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '92px', height: '16px', color: '#f8fafc', fontSize: '12px', textAlign: 'center' }) : esc(p.name)}</span><small>IMPOSTOR</small></div>`
             )
             .join('')}
         </div>
@@ -859,6 +873,8 @@ export class MenusOverlay {
           <span>TASKS ${res.tasksDone}/${res.tasksTotal}</span>
           <span>TIME ${res.durationSec}s</span>
         </div>
+
+        <div class="results-countdown" data-res-cd>Returning to lobby in ${autoResetSec}s...</div>
 
         <div class="results-actions">
           <button type="button" class="btn-chunky btn-play" data-replay>${iconSvg('refresh', 18)}<span>PLAY AGAIN</span></button>
@@ -869,13 +885,30 @@ export class MenusOverlay {
     this.bannerEl.classList.remove('hidden');
     this.bannerEl.querySelector('[data-replay]')?.addEventListener('click', () => this.cb.onPlayAgain());
     this.bannerEl.querySelector('[data-tolobby]')?.addEventListener('click', () => this.cb.onReturnLobby());
+
+    let remain = autoResetSec;
+    const cdEl = this.bannerEl.querySelector('[data-res-cd]');
+    this.resultsTimer = window.setInterval(() => {
+      remain = Math.max(0, remain - 1);
+      if (cdEl) cdEl.textContent = remain > 0 ? `Returning to lobby in ${remain}s...` : 'Returning to lobby...';
+      if (remain <= 0) this.clearResultsTimer();
+    }, 1000);
+  }
+
+  private clearResultsTimer(): void {
+    if (this.resultsTimer !== null) {
+      window.clearInterval(this.resultsTimer);
+      this.resultsTimer = null;
+    }
   }
 
   hideBanner(): void {
+    this.clearResultsTimer();
     this.bannerEl.classList.add('hidden');
   }
 
-  openSettings(prefs: SavedPrefs): void {
+  openSettings(prefs: SavedPrefs, inGame = false, isHost = true): void {
+    const volPct = Math.round((prefs.masterVolume ?? 0.7) * 100);
     this.settingsEl.innerHTML = `
       <div class="game-dialog settings-card">
         <div class="dialog-header">
@@ -883,13 +916,24 @@ export class MenusOverlay {
           <button type="button" class="btn-icon-sq" data-close aria-label="Close settings">${iconSvg('close', 18)}</button>
         </div>
         <div class="settings-list">
+          <div class="slider-row">
+            <span>Master Volume <strong data-vol-lbl>${volPct}%</strong></span>
+            <input type="range" min="0" max="100" step="5" value="${volPct}" data-vol />
+          </div>
           <label class="toggle-row"><span>Sound Effects</span><input type="checkbox" data-pref="sfxEnabled" ${prefs.sfxEnabled ? 'checked' : ''} /></label>
           <label class="toggle-row"><span>Ambient Audio</span><input type="checkbox" data-pref="musicEnabled" ${prefs.musicEnabled ? 'checked' : ''} /></label>
           <label class="toggle-row"><span>Touch Haptics</span><input type="checkbox" data-pref="hapticsEnabled" ${prefs.hapticsEnabled ? 'checked' : ''} /></label>
           <label class="toggle-row"><span>Color Names on Suits</span><input type="checkbox" data-pref="colorblindLabels" ${prefs.colorblindLabels ? 'checked' : ''} /></label>
         </div>
-        <div class="settings-actions">
+        <div class="settings-actions-grid">
+          <button type="button" class="btn-chunky btn-steel" data-open-howto>HOW TO PLAY</button>
           <button type="button" class="btn-chunky btn-steel" data-reset-hints>RESET HINTS</button>
+          <button type="button" class="btn-chunky btn-steel" data-reset-stats>RESET STATS</button>
+          ${
+            inGame && isHost
+              ? `<button type="button" class="btn-chunky btn-amber-solid" data-end-match>END MATCH</button>`
+              : ''
+          }
           <button type="button" class="btn-chunky btn-alert" data-leave>MAIN MENU</button>
         </div>
       </div>
@@ -897,17 +941,54 @@ export class MenusOverlay {
     this.settingsEl.classList.remove('hidden');
 
     this.settingsEl.querySelector('[data-close]')?.addEventListener('click', () => this.closeSettings());
+    const volInp = this.settingsEl.querySelector('[data-vol]') as HTMLInputElement | null;
+    const volLbl = this.settingsEl.querySelector('[data-vol-lbl]');
+    volInp?.addEventListener('input', () => {
+      const v = Number(volInp.value);
+      if (volLbl) volLbl.textContent = `${v}%`;
+      this.cb.onUpdatePrefs({ masterVolume: v / 100 });
+    });
+
     this.settingsEl.querySelectorAll('[data-pref]').forEach((el) => {
       el.addEventListener('change', () => {
         const key = (el as HTMLElement).dataset.pref as 'sfxEnabled' | 'musicEnabled' | 'hapticsEnabled' | 'colorblindLabels';
         this.cb.onUpdatePrefs({ [key]: (el as HTMLInputElement).checked });
       });
     });
+    this.settingsEl.querySelector('[data-open-howto]')?.addEventListener('click', () => {
+      this.closeSettings();
+      this.openHowToModal();
+    });
     this.settingsEl.querySelector('[data-reset-hints]')?.addEventListener('click', () => {
       this.cb.onResetHints();
       this.closeSettings();
     });
-    this.settingsEl.querySelector('[data-leave]')?.addEventListener('click', () => {
+    this.settingsEl.querySelector('[data-reset-stats]')?.addEventListener('click', () => {
+      this.cb.onResetStats?.();
+      this.closeSettings();
+    });
+
+    // 2-tap safety confirm for END MATCH and MAIN MENU
+    let endArmed = false;
+    const endBtn = this.settingsEl.querySelector('[data-end-match]') as HTMLButtonElement | null;
+    endBtn?.addEventListener('click', () => {
+      if (!endArmed) {
+        endArmed = true;
+        endBtn.textContent = 'CONFIRM END?';
+        return;
+      }
+      this.closeSettings();
+      this.cb.onEndMatch?.();
+    });
+
+    let leaveArmed = false;
+    const leaveBtn = this.settingsEl.querySelector('[data-leave]') as HTMLButtonElement | null;
+    leaveBtn?.addEventListener('click', () => {
+      if (inGame && !leaveArmed) {
+        leaveArmed = true;
+        leaveBtn.textContent = 'CONFIRM LEAVE?';
+        return;
+      }
       this.closeSettings();
       this.cb.onBackToMenu();
     });
@@ -915,6 +996,7 @@ export class MenusOverlay {
 
   closeSettings(): void {
     this.settingsEl.classList.add('hidden');
+    this.onlineEl.classList.add('hidden');
   }
 
   setScreen(mode: 'MENU' | 'LOBBY' | 'GAME'): void {
@@ -924,6 +1006,7 @@ export class MenusOverlay {
 
   destroy(): void {
     this.clearEjectTimer();
+    this.clearResultsTimer();
     this.menuEl.remove();
     this.lobbyEl.remove();
     this.onlineEl.remove();

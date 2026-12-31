@@ -136,7 +136,8 @@ export interface GameSettings {
   anonymousVotes: boolean;
   taskBarUpdates: TaskBarMode;
   tagDistance: TagDistanceMode;
-  emergencyMeetings: number;  // 1..3
+  emergencyMeetings: number;  // 0..3
+  botBackfill: boolean;       // Fill empty seats with AI bots
   enableMedic: boolean;       // Optional Crew role
   enableEngineer: boolean;    // Optional Crew role (max vent timer + cooldown)
   enableNoisemaker: boolean;  // Optional Crew role (alert beacon on down)
@@ -159,6 +160,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   taskBarUpdates: 'always',
   tagDistance: 'medium',
   emergencyMeetings: 1,
+  botBackfill: true,
   enableMedic: false,
   enableEngineer: false,
   enableNoisemaker: false,
@@ -476,6 +478,7 @@ export interface SavedPrefs {
   cardStyle: CardStyle;
   sfxEnabled: boolean;
   musicEnabled: boolean;
+  masterVolume: number;       // 0..1
   hapticsEnabled: boolean;
   colorblindLabels: boolean;
   hintsSeen: HintProgress;

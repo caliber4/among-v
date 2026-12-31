@@ -6,6 +6,7 @@ import { GHOST_PHRASES, QUICK_PHRASES, iconSvg, quickIconSvg, suitPortraitSvg } 
 export interface MeetingCallbacks {
   onVote: (targetId: string) => void;
   onChat: (text: string, iconId?: QuickIconId) => void;
+  onHostSkipPhase?: () => void;
 }
 
 /**
@@ -27,6 +28,7 @@ export class MeetingOverlay {
   private quickPanel: HTMLElement;
   private hintEl: HTMLElement;
   private channelNote: HTMLElement;
+  private hostSkipBtn: HTMLButtonElement;
   private cb: MeetingCallbacks;
   private selectedId: string | null = null;
   private lastMsgCount = 0;
@@ -50,13 +52,16 @@ export class MeetingOverlay {
             <h2 class="meeting-title" data-title>WHO IS THE IMPOSTOR?</h2>
             <p class="meeting-sub" data-sub></p>
           </div>
-          <div class="countdown-ring">
-            <svg viewBox="0 0 60 60" width="58" height="58" aria-hidden="true">
-              <circle cx="30" cy="30" r="24" fill="#0d1522" stroke="#334155" stroke-width="6"/>
-              <circle class="ring-fg" cx="30" cy="30" r="24" fill="none" stroke="#22c55e" stroke-width="6" stroke-linecap="round"
-                stroke-dasharray="150.8" stroke-dashoffset="0" transform="rotate(-90 30 30)"/>
-            </svg>
-            <span class="ring-num" data-timer>30</span>
+          <div class="meeting-header-right">
+            <button type="button" class="btn-chip host-skip-btn hidden" data-host-skip title="Advance meeting phase">SKIP TIMER</button>
+            <div class="countdown-ring">
+              <svg viewBox="0 0 60 60" width="58" height="58" aria-hidden="true">
+                <circle cx="30" cy="30" r="24" fill="#0d1522" stroke="#334155" stroke-width="6"/>
+                <circle class="ring-fg" cx="30" cy="30" r="24" fill="none" stroke="#22c55e" stroke-width="6" stroke-linecap="round"
+                  stroke-dasharray="150.8" stroke-dashoffset="0" transform="rotate(-90 30 30)"/>
+              </svg>
+              <span class="ring-num" data-timer>30</span>
+            </div>
           </div>
         </div>
 
@@ -98,6 +103,8 @@ export class MeetingOverlay {
     this.quickPanel = this.el.querySelector('[data-quick]')!;
     this.hintEl = this.el.querySelector('[data-hint]')!;
     this.channelNote = this.el.querySelector('[data-channel-note]')!;
+    this.hostSkipBtn = this.el.querySelector('[data-host-skip]') as HTMLButtonElement;
+    this.hostSkipBtn.addEventListener('click', () => this.cb.onHostSkipPhase?.());
 
     this.bind();
   }
@@ -167,11 +174,19 @@ export class MeetingOverlay {
     }
   }
 
-  update(engine: GameEngine, votingOpen: boolean, revealingVotes: boolean, hints: HintProgress): void {
+  update(
+    engine: GameEngine,
+    votingOpen: boolean,
+    revealingVotes: boolean,
+    hints: HintProgress,
+    isHost = false
+  ): void {
     const meeting = engine.meeting;
     if (!meeting) return;
     const local = engine.localPlayer;
     const canVote = votingOpen && !revealingVotes && Boolean(local && local.alive && !meeting.votes[local.id]);
+    this.hostSkipBtn.classList.toggle('hidden', !(isHost && !revealingVotes));
+    this.hostSkipBtn.textContent = votingOpen ? 'END VOTE' : 'VOTE NOW';
 
     this.titleEl.textContent = revealingVotes
       ? 'VOTE RESULTS'
@@ -299,6 +314,8 @@ export class MeetingOverlay {
     }
 
     if (visibleMsgs.length !== this.lastMsgCount) {
+      const wasNearBottom =
+        this.chatListEl.scrollHeight - this.chatListEl.scrollTop - this.chatListEl.clientHeight < 64;
       this.lastMsgCount = visibleMsgs.length;
       this.chatListEl.innerHTML = visibleMsgs
         .map((m) => {
@@ -307,11 +324,14 @@ export class MeetingOverlay {
           }
           const suit = SUIT_PALETTES[m.suitIndex] ?? SUIT_PALETTES[0];
           const isMe = m.senderId === local?.id;
+          const nameHtml = m.senderF4tId
+            ? profileIframeHtml('name', m.senderF4tId, { width: '96px', height: '15px', fontSize: '11px', color: isMe ? '#fde047' : '#e2e8f0' })
+            : escapeHtml(m.senderName);
           return `
             <div class="chat-msg ${isMe ? 'is-me' : ''} ${m.channel === 'ghost' ? 'is-ghost' : ''}">
               <span class="chat-dot" style="background:${suit.body}"></span>
               <div class="chat-bubble">
-                <strong>${escapeHtml(m.senderName)}${m.channel === 'ghost' ? ' (GHOST)' : ''}</strong>
+                <strong>${nameHtml}${m.channel === 'ghost' ? ' (GHOST)' : ''}</strong>
                 <div class="chat-text">
                   ${m.iconId ? `<span class="chat-icon">${quickIconSvg(m.iconId, 15)}</span>` : ''}
                   <span>${escapeHtml(m.text)}</span>
@@ -321,7 +341,9 @@ export class MeetingOverlay {
           `;
         })
         .join('');
-      this.chatListEl.scrollTop = this.chatListEl.scrollHeight;
+      if (wasNearBottom) {
+        this.chatListEl.scrollTop = this.chatListEl.scrollHeight;
+      }
     }
   }
 

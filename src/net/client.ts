@@ -244,6 +244,10 @@ export class MultiplayerClient {
     this.send({ type: 'return_lobby' });
   }
 
+  sendSkipPhase(): void {
+    this.send({ type: 'skip_phase' });
+  }
+
   sendVote(targetId: string): void {
     this.send({ type: 'vote', targetId });
   }

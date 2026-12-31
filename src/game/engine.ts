@@ -1034,6 +1034,7 @@ export class GameEngine {
     const msg: ChatMessage = {
       id: `m-${++this.msgCounter}`,
       senderId: sender.id,
+      senderF4tId: sender.f4tId,
       senderName: sender.name,
       suitIndex: sender.suitIndex,
       text: clean,

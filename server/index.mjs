@@ -318,6 +318,7 @@ function defaultSettings() {
     taskBarUpdates: 'always',
     tagDistance: 'medium',
     emergencyMeetings: 1,
+    botBackfill: true,
     enableMedic: false,
     enableEngineer: false,
     enableNoisemaker: false,
@@ -339,7 +340,7 @@ function sanitizeSettings(prev, patch = {}) {
   if (patch.emergencyMeetings !== undefined) next.emergencyMeetings = clamp(Math.round(Number(patch.emergencyMeetings) || 1), 0, 3);
   if (['always', 'meetings', 'never'].includes(patch.taskBarUpdates)) next.taskBarUpdates = patch.taskBarUpdates;
   if (['short', 'medium', 'long'].includes(patch.tagDistance)) next.tagDistance = patch.tagDistance;
-  for (const k of ['visualTasks', 'confirmEjects', 'anonymousVotes', 'enableMedic', 'enableEngineer', 'enableNoisemaker', 'enableShapeshifter']) {
+  for (const k of ['visualTasks', 'confirmEjects', 'anonymousVotes', 'botBackfill', 'enableMedic', 'enableEngineer', 'enableNoisemaker', 'enableShapeshifter']) {
     if (typeof patch[k] === 'boolean') next[k] = patch[k];
   }
   return next;
@@ -447,6 +448,7 @@ function assignRoles(room) {
 }
 
 function backfillBots(room) {
+  if (room.settings.botBackfill === false) return;
   const target = clamp(Number(room.settings.playerCount) || 6, 4, 10);
   const usedNames = new Set(Array.from(room.players.values()).map((p) => p.name.toLowerCase()));
   let i = 0;
@@ -1132,6 +1134,18 @@ wss.on('connection', (ws) => {
         }
         currentRoom.sockets.delete(targetId);
         currentRoom.players.delete(targetId);
+        broadcast(currentRoom);
+      }
+    } else if (msg.type === 'skip_phase' && playerId === currentRoom.hostId) {
+      if (currentRoom.phase === 'MEETING') {
+        currentRoom.phase = 'VOTING';
+        currentRoom.phaseEndsAt = now + Math.max(5000, (Number(currentRoom.settings.votingTime) || 40) * 1000);
+        if (currentRoom.meeting) currentRoom.meeting.phaseEndsAt = currentRoom.phaseEndsAt;
+        broadcast(currentRoom);
+      } else if (currentRoom.phase === 'VOTING') {
+        resolveVotes(currentRoom);
+        currentRoom.phase = 'VOTE_REVEAL';
+        currentRoom.phaseEndsAt = now + VOTE_REVEAL_MS;
         broadcast(currentRoom);
       }
     } else if (msg.type === 'return_lobby' && playerId === currentRoom.hostId) {

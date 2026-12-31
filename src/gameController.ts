@@ -3,7 +3,7 @@ import { Disposer } from './core/disposer';
 import { GameFSM } from './core/fsm';
 import { FixedLoop } from './core/loop';
 import { EffectsPool } from './core/pools';
-import { loadPrefs, loadStats, savePrefs, saveStats } from './core/storage';
+import { getDefaultStats, loadPrefs, loadStats, savePrefs, saveStats } from './core/storage';
 import { BotAIController } from './game/ai';
 import { GameEngine } from './game/engine';
 import { EMERGENCY_POS, SPAWN_POINTS, getRoomAt } from './game/mapData';
@@ -77,7 +77,7 @@ export class GameController {
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.prefs = loadPrefs();
     this.stats = loadStats();
-    this.audio.configure(this.prefs.sfxEnabled, this.prefs.musicEnabled, this.prefs.hapticsEnabled);
+    this.audio.configure(this.prefs.sfxEnabled, this.prefs.musicEnabled, this.prefs.hapticsEnabled, this.prefs.masterVolume);
 
     this.engine = new GameEngine(this.prefs.settings, this.effects, {
       onEliminate: (killer, victim) => {
@@ -162,7 +162,7 @@ export class GameController {
       onMorphSelect: (targetId) => this.handleMorphSelect(targetId),
       onSabotage: (kind) => this.triggerSabotage(kind),
       onToggleMap: () => this.toggleMap(),
-      onOpenSettings: () => this.menus.openSettings(this.prefs),
+      onOpenSettings: () => this.menus.openSettings(this.prefs, this.screen === 'GAME', this.isCurrentHost()),
       onToggleMute: () => this.toggleMute(),
       onJoystick: (x, y) => {
         this.joyX = x;
@@ -174,6 +174,7 @@ export class GameController {
     this.meetingUi = new MeetingOverlay(uiRoot, {
       onVote: (targetId) => this.castLocalVote(targetId),
       onChat: (text, iconId) => this.sendLocalChat(text, iconId),
+      onHostSkipPhase: () => this.hostSkipMeetingPhase(),
     });
 
     this.minimap = new MinimapOverlay(uiRoot, () => this.minimap.toggle(false));
@@ -250,7 +251,7 @@ export class GameController {
       onUpdatePrefs: (patch) => {
         this.prefs = { ...this.prefs, ...patch };
         savePrefs(this.prefs);
-        this.audio.configure(this.prefs.sfxEnabled, this.prefs.musicEnabled, this.prefs.hapticsEnabled);
+        this.audio.configure(this.prefs.sfxEnabled, this.prefs.musicEnabled, this.prefs.hapticsEnabled, this.prefs.masterVolume);
         this.hud.setMuted(!this.prefs.sfxEnabled && !this.prefs.musicEnabled);
         if (this.f4t.active) {
           const meId = this.f4t.me?.id;
@@ -341,6 +342,17 @@ export class GameController {
         this.prefs.hintsSeen = { moved: false, interacted: false, voted: false };
         savePrefs(this.prefs);
         this.showToast('First-match hints reset.');
+      },
+      onResetStats: () => {
+        this.stats = getDefaultStats();
+        saveStats(this.stats);
+        this.showToast('Career stats reset.');
+        if (this.screen === 'MENU') this.menus.renderMainMenu(this.prefs, this.onlineStatus, this.stats);
+      },
+      onEndMatch: () => {
+        this.audio.playClick();
+        this.showToast('Match ended. Returning to lobby.');
+        this.resetToLobby();
       },
     });
 
@@ -475,7 +487,8 @@ export class GameController {
           this.engine,
           next === 'VOTING',
           next === 'VOTE_REVEAL',
-          this.prefs.hintsSeen
+          this.prefs.hintsSeen,
+          this.isCurrentHost()
         );
         if (next === 'VOTE_REVEAL') this.audio.playVoteRevealPop();
       } else if (next === 'EJECTION') {
@@ -784,6 +797,26 @@ export class GameController {
     else if (e.code === 'KeyV') this.triggerVent();
     else if (e.code === 'KeyF') this.triggerMedicScan();
     else if (e.code === 'KeyM') this.toggleMap();
+    else if (e.code === 'KeyU') this.toggleMute();
+  }
+
+  private isCurrentHost(): boolean {
+    if (this.f4t.active) return this.f4t.isHost;
+    if (this.net.connected) return this.onlineIsHost;
+    return true;
+  }
+
+  private hostSkipMeetingPhase(): void {
+    if (!this.isCurrentHost()) return;
+    if (this.net.connected) {
+      this.net.sendSkipPhase();
+      return;
+    }
+    if (this.fsm.phase === 'MEETING') {
+      this.enterVoting();
+    } else if (this.fsm.phase === 'VOTING') {
+      this.enterVoteReveal();
+    }
   }
 
   private step(dt: number): void {
@@ -910,7 +943,8 @@ export class GameController {
         this.engine,
         this.fsm.phase === 'VOTING',
         this.fsm.phase === 'VOTE_REVEAL',
-        this.prefs.hintsSeen
+        this.prefs.hintsSeen,
+        this.isCurrentHost()
       );
     }
   }
@@ -1156,17 +1190,17 @@ export class GameController {
       if (this.f4t.active && !this.f4t.isHost && this.f4t.hostId) {
         this.f4t.sendTcp(this.f4t.hostId, { t: 'f4t_action', a: 'vote', targetId });
         this.markHint('voted');
-        this.meetingUi.update(this.engine, true, false, this.prefs.hintsSeen);
+        this.meetingUi.update(this.engine, true, false, this.prefs.hintsSeen, false);
         return;
       }
       if (this.net.connected) {
         this.net.sendVote(targetId);
         this.markHint('voted');
-        this.meetingUi.update(this.engine, true, false, this.prefs.hintsSeen);
+        this.meetingUi.update(this.engine, true, false, this.prefs.hintsSeen, this.onlineIsHost);
         return;
       }
       this.markHint('voted');
-      this.meetingUi.update(this.engine, true, false, this.prefs.hintsSeen);
+      this.meetingUi.update(this.engine, true, false, this.prefs.hintsSeen, this.isCurrentHost());
       if (this.engine.allAliveHaveVoted()) this.enterVoteReveal();
       if (this.f4t.active && this.f4t.isHost) this.broadcastF4TSnapshot();
     }
@@ -1185,7 +1219,8 @@ export class GameController {
       this.engine,
       this.fsm.phase === 'VOTING',
       this.fsm.phase === 'VOTE_REVEAL',
-      this.prefs.hintsSeen
+      this.prefs.hintsSeen,
+      this.isCurrentHost()
     );
   }
 
@@ -1337,7 +1372,7 @@ export class GameController {
       }
     }
 
-    const targetCount = Math.max(4, Math.min(10, this.prefs.settings.playerCount));
+    const targetCount = this.prefs.settings.botBackfill === false ? 0 : Math.max(4, Math.min(10, this.prefs.settings.playerCount));
     const botNames = ['Nova', 'Orin', 'Vega', 'Kestrel', 'Luma', 'Taro', 'Sora', 'Miro', 'Juno', 'Aero'];
     let bi = 0;
     while (nextPlayers.length < targetCount && bi < 10) {
