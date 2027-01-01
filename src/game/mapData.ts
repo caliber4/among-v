@@ -273,28 +273,37 @@ export function isPointInFloor(x: number, y: number): boolean {
   return false;
 }
 
+export function doorOverlapDepth(
+  x: number,
+  y: number,
+  radius: number,
+  doors?: readonly DoorState[]
+): number {
+  if (!doors) return 0;
+  const r = radius * 0.7;
+  let maxDepth = 0;
+  for (let i = 0; i < doors.length; i++) {
+    const ds = doors[i];
+    if (!ds.closed && ds.progress < 0.4) continue;
+    const def = DOORS[i];
+    if (!def) continue;
+    const ox = Math.min(x + r - def.x, def.x + def.w - (x - r));
+    const oy = Math.min(y + r - def.y, def.y + def.h - (y - r));
+    if (ox > 0 && oy > 0) {
+      const depth = Math.min(ox, oy);
+      if (depth > maxDepth) maxDepth = depth;
+    }
+  }
+  return maxDepth;
+}
+
 export function isPointBlockedByDoor(
   x: number,
   y: number,
   radius: number,
   doors?: readonly DoorState[]
 ): boolean {
-  if (!doors) return false;
-  for (let i = 0; i < doors.length; i++) {
-    const ds = doors[i];
-    if (!ds.closed && ds.progress < 0.4) continue;
-    const def = DOORS[i];
-    if (!def) continue;
-    if (
-      x + radius * 0.7 > def.x &&
-      x - radius * 0.7 < def.x + def.w &&
-      y + radius * 0.7 > def.y &&
-      y - radius * 0.7 < def.y + def.h
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return doorOverlapDepth(x, y, radius, doors) > 0;
 }
 
 export function isPointWalkable(

@@ -1,4 +1,5 @@
-import { HatId, QuickIconId, QuickPhrase, SUIT_PALETTES, SuitEmblem, VISOR_TINTS, VisorTint } from '../types';
+import { QuickIconId, QuickPhrase } from '../types';
+export { suitPortraitSvg } from '../game/critters';
 
 export const QUICK_PHRASES: readonly QuickPhrase[] = [
   { id: 'where', label: 'WHERE?', icon: 'question', text: 'Where was it?' },
@@ -41,7 +42,10 @@ export function iconSvg(
     | 'refresh'
     | 'back'
     | 'help'
-    | 'eye',
+    | 'eye'
+    | 'swap'
+    | 'kickOut'
+    | 'kickIn',
   size = 24
 ): string {
   // Chunky, bold-filled vector silhouettes with crisp contrast for game HUD readability
@@ -92,6 +96,12 @@ export function iconSvg(
       return `<svg ${stroke}><circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.6 2.6 0 1 1 4 2.2c-1 .6-1.4 1.1-1.4 2.1"/><circle cx="12" cy="17.2" r="1.2" fill="currentColor" stroke="none"/></svg>`;
     case 'eye':
       return `<svg ${stroke}><path d="M2.2 12s3.8-6.2 9.8-6.2S21.8 12 21.8 12s-3.8 6.2-9.8 6.2S2.2 12 2.2 12z"/><circle cx="12" cy="12" r="2.8" fill="currentColor" stroke="none"/></svg>`;
+    case 'swap':
+      return `<svg ${stroke}><path d="M7 8h12l-3.2-3.2"/><path d="M17 16H5l3.2 3.2"/></svg>`;
+    case 'kickOut':
+      return `<svg ${stroke}><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/><path d="M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/></svg>`;
+    case 'kickIn':
+      return `<svg ${stroke}><path d="M14 7l-5 5 5 5"/><path d="M9 12h12"/><path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/></svg>`;
   }
 }
 
@@ -119,94 +129,4 @@ export function quickIconSvg(id: QuickIconId, size = 18): string {
     case 'heart':
       return `<svg ${attrs}><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></svg>`;
   }
-}
-
-function emblemPath(emblem: SuitEmblem, fill: string): string {
-  switch (emblem) {
-    case 'triangle':
-      return `<polygon points="26,29.5 30.5,36.5 21.5,36.5" fill="${fill}"/>`;
-    case 'diamond':
-      return `<polygon points="26,28.5 30.5,33 26,37.5 21.5,33" fill="${fill}"/>`;
-    case 'circle':
-      return `<circle cx="26" cy="33" r="3.6" fill="${fill}"/>`;
-    case 'square':
-      return `<rect x="22.5" y="29.5" width="7" height="7" fill="${fill}"/>`;
-    case 'star':
-      return `<polygon points="26,28.5 27.5,31.7 30.8,32 28.2,34.2 29,37.5 26,35.6 23,37.5 23.8,34.2 21.2,32 24.5,31.7" fill="${fill}"/>`;
-    case 'hexagon':
-      return `<polygon points="26,28.5 30,30.8 30,35.2 26,37.5 22,35.2 22,30.8" fill="${fill}"/>`;
-    case 'cross':
-      return `<path d="M24.5 29h3v2.5H30v3h-2.5V37h-3v-2.5H22v-3h2.5z" fill="${fill}"/>`;
-    case 'ring':
-      return `<circle cx="26" cy="33" r="3.3" fill="none" stroke="${fill}" stroke-width="2"/>`;
-    case 'chevron':
-      return `<polyline points="22.5,35 26,30.5 29.5,35" fill="none" stroke="${fill}" stroke-width="2.2" stroke-linecap="round"/>`;
-    case 'bars':
-      return `<rect x="22.5" y="30.5" width="7" height="1.9" fill="${fill}"/><rect x="22.5" y="34" width="7" height="1.9" fill="${fill}"/>`;
-  }
-}
-
-export function suitPortraitSvg(
-  suitIndex: number,
-  size = 44,
-  visorTint: VisorTint = 'sky',
-  hat: HatId = 'auto'
-): string {
-  const s = SUIT_PALETTES[suitIndex] ?? SUIT_PALETTES[0];
-  const vt = VISOR_TINTS[visorTint] ?? VISOR_TINTS.sky;
-  const emblemColor = s.id === 'chalk' ? '#0f172a' : '#f8fafc';
-  const activeAcc = hat === 'none' ? '' : hat === 'auto' ? s.accessory : hat;
-
-  let acc = '';
-  switch (activeAcc) {
-    case 'antenna':
-      acc = `<line x1="22" y1="12" x2="22" y2="4" stroke="#0f172a" stroke-width="2.5"/><circle cx="22" cy="4" r="3.2" fill="#fde047" stroke="#0f172a" stroke-width="1.8"/>`;
-      break;
-    case 'crown':
-      acc = `<polygon points="15,13 14,5 19,9 24,3 29,9 34,5 33,13" fill="#facc15" stroke="#0f172a" stroke-width="1.8"/>`;
-      break;
-    case 'sprout':
-      acc = `<line x1="24" y1="12" x2="24" y2="5" stroke="#16a34a" stroke-width="2.5"/><ellipse cx="19" cy="5" rx="4.5" ry="2.5" transform="rotate(-20 19 5)" fill="#4ade80"/><ellipse cx="29" cy="5" rx="4.5" ry="2.5" transform="rotate(20 29 5)" fill="#4ade80"/>`;
-      break;
-    case 'halo':
-      acc = `<ellipse cx="24" cy="6" rx="10" ry="3" fill="none" stroke="#fde047" stroke-width="2.6"/>`;
-      break;
-    case 'cap':
-      acc = `<path d="M13 14a11 10 0 0 1 22 0z" fill="#f8fafc" stroke="#0f172a" stroke-width="1.8"/><rect x="24" y="12" width="14" height="4" rx="1.5" fill="#f8fafc" stroke="#0f172a" stroke-width="1.6"/>`;
-      break;
-    case 'goggles':
-      acc = `<rect x="13" y="9" width="22" height="6" rx="3" fill="#334155" stroke="#0f172a" stroke-width="1.6"/><circle cx="19" cy="12" r="3.6" fill="#38bdf8"/><circle cx="29" cy="12" r="3.6" fill="#38bdf8"/>`;
-      break;
-    case 'headset':
-      acc = `<path d="M10 22a14 14 0 0 1 28 0" fill="none" stroke="#1e293b" stroke-width="3"/><circle cx="10" cy="24" r="4" fill="#14b8a6" stroke="#0f172a" stroke-width="1.6"/>`;
-      break;
-    case 'band':
-      acc = `<rect x="11" y="14" width="26" height="5" fill="${s.highlight}" stroke="#0f172a" stroke-width="1.6"/>`;
-      break;
-    case 'crest':
-      acc = `<polygon points="19,12 24,2 30,12" fill="#38bdf8" stroke="#0f172a" stroke-width="1.8"/>`;
-      break;
-    case 'beanie':
-      acc = `<path d="M12 14a12 10 0 0 1 24 0z" fill="#1e293b" stroke="#0f172a" stroke-width="1.8"/><circle cx="24" cy="4" r="3.2" fill="${s.highlight}"/>`;
-      break;
-  }
-
-  return `<svg width="${size}" height="${size}" viewBox="0 0 48 54" aria-hidden="true">
-    <rect x="3" y="20" width="11" height="22" rx="5" fill="${s.shade}" stroke="#090f1a" stroke-width="2.6"/>
-    <rect x="5.5" y="22" width="5.5" height="9" rx="2" fill="${s.body}"/>
-    <rect x="7.5" y="34.5" width="3.5" height="3.5" rx="0.8" fill="#38bdf8"/>
-    <path d="M10 26C10 8 38 8 38 26L38 40C38 45 34 47 29 47L19 47C14 47 10 45 10 40Z" fill="${s.shade}"/>
-    <ellipse cx="26" cy="28" rx="14" ry="18" fill="${s.body}"/>
-    <ellipse cx="20" cy="16" rx="7" ry="3.2" transform="rotate(-14 20 16)" fill="${s.highlight}" opacity="0.6"/>
-    <rect x="10.5" y="38.5" width="27" height="5" fill="#1e293b"/>
-    <rect x="24" y="37.5" width="7" height="7" rx="1" fill="#cbd5e1" stroke="#090f1a" stroke-width="1.6"/>
-    <path d="M10 26C10 8 38 8 38 26L38 40C38 45 34 47 29 47L19 47C14 47 10 45 10 40Z" fill="none" stroke="#090f1a" stroke-width="2.8"/>
-    <rect x="20" y="17.5" width="21" height="13.5" rx="6.75" fill="#090f1a"/>
-    <rect x="22.2" y="19.8" width="16.6" height="9" rx="4.5" fill="${vt.mid}"/>
-    <rect x="24.5" y="21.5" width="8" height="2.8" rx="1.4" fill="${vt.top}"/>
-    <circle cx="35.5" cy="23.5" r="1.4" fill="#ffffff"/>
-    <circle cx="15" cy="35" r="3.8" fill="${s.body}" stroke="#090f1a" stroke-width="2.2"/>
-    ${emblemPath(s.emblem, emblemColor)}
-    ${acc}
-  </svg>`;
 }

@@ -10,12 +10,17 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "server": "node server/index.mjs",
-    "test:soak": "node scripts/soak-test.mjs"
+    "test:soak": "node scripts/soak-test.mjs",
+    "test:deduction": "node scripts/run-deduction-tests.mjs",
+    "test:balance": "node scripts/server-simulation.mjs 200 && node scripts/run-deduction-tests.mjs scripts/offline-simulation.mjs",
+    "test:visibility": "node scripts/server-visibility-test.mjs",
+    "test:online": "node scripts/server-integration-test.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "esbuild": "^0.25.12",
     "typescript": "^5.7.2",
     "vite": "^6.0.3"
   }

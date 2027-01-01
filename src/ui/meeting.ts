@@ -187,12 +187,12 @@ export class MeetingOverlay {
     const local = engine.localPlayer;
     const canVote = votingOpen && !revealingVotes && Boolean(local && local.alive && !meeting.votes[local.id]);
     this.hostSkipBtn.classList.toggle('hidden', !(isHost && !revealingVotes));
-    this.hostSkipBtn.textContent = votingOpen ? 'END VOTE' : 'VOTE NOW';
+    this.hostSkipBtn.textContent = votingOpen ? 'END VOTE' : 'END TALK';
 
     this.titleEl.textContent = revealingVotes
       ? 'VOTE RESULTS'
       : votingOpen
-        ? 'CAST YOUR VOTE'
+        ? local?.alive ? 'CAST YOUR VOTE' : 'CREW VOTING'
         : 'WHO IS SUS?';
 
     if (meeting.reason === 'body') {
@@ -213,14 +213,24 @@ export class MeetingOverlay {
     const votesCast = livingPlayers.filter((p) => Boolean(meeting.votes[p.id])).length;
     const localVotedFor = local ? meeting.votes[local.id] : undefined;
 
+    const isSpectator = Boolean(local && local.inMatch === false);
+    const isGhost = Boolean(local && !isSpectator && !local.alive);
+
     this.hintEl.classList.remove('hidden', 'is-discuss', 'is-vote', 'is-done');
     if (revealingVotes) {
       this.hintEl.textContent = 'VOTE RESULTS - Counting votes...';
       this.hintEl.classList.add('is-done');
     } else if (!votingOpen) {
-      this.hintEl.textContent = 'DISCUSSION - Share clues. Voting opens when the timer ends.';
+      this.hintEl.textContent = isSpectator
+        ? 'WATCHING - Spectators observe discussion and voting.'
+        : isGhost
+          ? 'Ghosts can watch and chat with other ghosts.'
+          : 'Share clues before voting opens.';
       this.hintEl.classList.add('is-discuss');
-    } else if (!local?.alive) {
+    } else if (isSpectator) {
+      this.hintEl.textContent = `VOTING - ${votesCast}/${livingPlayers.length} voted (Spectating)`;
+      this.hintEl.classList.add('is-vote');
+    } else if (isGhost) {
       this.hintEl.textContent = `VOTING - ${votesCast}/${livingPlayers.length} voted (Ghosts observe)`;
       this.hintEl.classList.add('is-vote');
     } else if (localVotedFor) {
@@ -243,9 +253,15 @@ export class MeetingOverlay {
             ? 'Vote locked'
             : '';
 
-    this.channelNote.classList.toggle('hidden', Boolean(local?.alive));
+    this.channelNote.classList.toggle('hidden', !isGhost);
+    this.chatInput.disabled = isSpectator;
+    this.chatInput.placeholder = isSpectator ? 'Spectators cannot chat' : 'Type clue...';
+    const quickBtn = this.el.querySelector('[data-quick-toggle]') as HTMLButtonElement | null;
+    const sendBtn = this.el.querySelector('.send-btn') as HTMLButtonElement | null;
+    if (quickBtn) quickBtn.disabled = isSpectator;
+    if (sendBtn) sendBtn.disabled = isSpectator;
+    if (isSpectator) this.quickPanel.classList.add('hidden');
 
-    const isGhost = Boolean(local && !local.alive);
     if (this.quickGhostMode !== isGhost) {
       this.quickGhostMode = isGhost;
       const list = isGhost ? GHOST_PHRASES : QUICK_PHRASES;
@@ -254,11 +270,13 @@ export class MeetingOverlay {
         .join('');
     }
 
+    this.skipBtn.classList.toggle('hidden', !local?.alive && !revealingVotes);
+    this.skipBtn.textContent = revealingVotes ? 'SKIPPED' : 'SKIP VOTE';
     this.skipBtn.disabled = !canVote;
     this.skipBtn.classList.toggle('is-chosen', localVotedFor === 'SKIP');
 
-    // Highlight latest speaker card briefly
-    const visibleMsgs = meeting.messages.filter((m) => m.channel !== 'ghost' || !local?.alive);
+    // Highlight latest speaker card briefly (spectators do not see ghost-channel messages)
+    const visibleMsgs = meeting.messages.filter((m) => m.channel !== 'ghost' || isGhost);
     const latestMsg = visibleMsgs[visibleMsgs.length - 1];
     const speakerId = latestMsg && !latestMsg.system && performance.now() - latestMsg.timestamp < 3200
       ? latestMsg.senderId
@@ -285,8 +303,10 @@ export class MeetingOverlay {
       this.lastGridKey = gridKey;
       const anon = engine.settings.anonymousVotes;
       const allVoteTargets = Object.values(meeting.votes);
-      // Show living players first so active suspects are effortless to scan
-      const ordered = [...engine.players].sort((a, b) => Number(b.alive) - Number(a.alive));
+      // Show living players first so active suspects are effortless to scan; exclude spectators
+      const ordered = engine.players
+        .filter((p) => p.inMatch !== false)
+        .sort((a, b) => Number(b.alive) - Number(a.alive));
       const cardsHtml = ordered
         .map((p) => {
           const suit = SUIT_PALETTES[p.suitIndex] ?? SUIT_PALETTES[0];

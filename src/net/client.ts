@@ -139,7 +139,7 @@ export class MultiplayerClient {
             this.roomCode = msg.snapshot.code;
             this.cb.onSnapshot(msg.snapshot);
           } else if (msg.type === 'error' && msg.message) {
-            if (/removed|not found|full|in progress/i.test(msg.message)) {
+            if (/removed|not found|room is full|match already in progress/i.test(msg.message)) {
               this.disconnect(false);
               this.clearSession();
               this.cb.onStatus(msg.message);
@@ -258,6 +258,22 @@ export class MultiplayerClient {
 
   sendKickPlayer(targetId: string): void {
     this.send({ type: 'kick_player', targetId });
+  }
+
+  sendKickOut(targetId: string): void {
+    this.send({ type: 'kick_out', targetId });
+  }
+
+  sendKickIn(targetId: string): void {
+    this.send({ type: 'kick_in', targetId });
+  }
+
+  sendJoinNext(queued: boolean): void {
+    this.send({ type: 'join_next', queued });
+  }
+
+  sendSwitchSeat(fromId: string | undefined, toSeat: number): void {
+    this.send({ type: 'switch_seat', fromId, toSeat });
   }
 
   sendReturnLobby(): void {

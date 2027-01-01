@@ -6,6 +6,7 @@ import { EffectsPool } from './core/pools';
 import { getDefaultStats, loadPrefs, loadStats, savePrefs, saveStats } from './core/storage';
 import { BotAIController } from './game/ai';
 import { GameEngine } from './game/engine';
+import { hasLineOfSight } from './game/lighting';
 import { EMERGENCY_POS, EMERGENCY_RADIUS, INTERACT_RADIUS, PLAYER_RADIUS, REPORT_RADIUS, SPAWN_POINTS, TASK_STATIONS, VENTS, WORLD_H, WORLD_W, getRoomAt, getVentById, isPointWalkable } from './game/mapData';
 import { GameRenderer } from './game/renderer';
 import { MultiplayerClient } from './net/client';
@@ -65,6 +66,7 @@ export class GameController {
   private prevNoiseAlertUntil = 0;
   private prevDoorsClosed = false;
   private ghostFollowId: string | null = null;
+  private pinnedTaskId: string | null = null;
   private toastEl: HTMLDivElement;
 
   private screen: ScreenMode = 'MENU';
@@ -78,7 +80,10 @@ export class GameController {
   private lastHudUpdate = 0;
   private lastMeetingUpdate = 0;
   private lastNetMoveAt = 0;
+  private lastSentMoving = false;
+  private remoteTargets = new Map<string, { x: number; y: number; vx: number; vy: number; lastAt: number }>();
   private onlineIsHost = true;
+  private onlineHostId: string | null = null;
   private lastAvail: ActionAvailability = {
     useTarget: null,
     reportTarget: null,
@@ -106,7 +111,17 @@ export class GameController {
 
     this.engine = new GameEngine(this.prefs.settings, this.effects, {
       onEliminate: (killer, victim) => {
+        this.ai.recordElimination(killer, victim, this.engine);
         if (killer.isLocal || victim.isLocal) this.audio.playEliminate();
+        if (victim.isLocal) {
+          this.taskModal.close(false);
+          this.consoles.close();
+          const disguisedTarget = killer.disguisePlayerId
+            ? this.engine.players.find((o) => o.id === killer.disguisePlayerId)
+            : undefined;
+          const killerLook = disguisedTarget ?? killer.disguiseLook ?? killer;
+          this.menus.showKillCutIn(victim, killerLook);
+        }
       },
       onNoisemaker: (alert) => {
         this.audio.playAlarm();
@@ -130,6 +145,7 @@ export class GameController {
       },
       onMeetingStart: () => {
         this.audio.playMeetingStinger();
+        this.menus.hideKillCutIn();
         this.taskModal.close(false);
         this.consoles.close();
         this.setLocalCameraWatching(false);
@@ -143,12 +159,13 @@ export class GameController {
       onDoorsSealed: () => this.audio.playDoorSeal(),
       onSabotageFixed: () => this.audio.playTaskComplete(),
       onVoteCast: () => this.audio.playVote(),
-      onVent: (player) => {
+      onVent: (player, _ventId, visible) => {
         if (player.isLocal) this.audio.playVent();
-        this.ai.recordVentSighting(player, this.engine);
+        if (visible) this.ai.recordVentSighting(player, this.engine);
       },
       onStep: () => this.audio.playStep(),
       onWin: (res) => {
+        if (this.engine.localPlayer?.inMatch === false) return;
         const localRole = this.engine.localPlayer?.role ?? 'CREW';
         this.audio.playVictory(res.winner === localRole);
       },
@@ -180,6 +197,9 @@ export class GameController {
       onDisconnect: () => {
         this.onlineStatus = null;
         this.onlineIsHost = true;
+        if (!this.f4t.active && this.screen !== 'MENU') {
+          this.resetToMenu();
+        }
       },
     });
 
@@ -195,8 +215,25 @@ export class GameController {
       onSabotage: (kind) => this.triggerSabotage(kind),
       onToggleMap: () => this.toggleMap(),
       onOpenSettings: () => this.menus.openSettings(this.prefs, this.screen === 'GAME', this.isCurrentHost()),
+      onOpenHowTo: () => this.menus.openHowToModal(),
+      onOpenViewers: () =>
+        this.menus.openViewersModal(
+          this.engine.players,
+          this.isCurrentHost(),
+          this.screen === 'LOBBY',
+          this.engine.camWatchingCount,
+          this.ghostFollowId
+        ),
       onToggleMute: () => this.toggleMute(),
       onCycleGhostFollow: () => this.cycleGhostFollow(),
+      onSelectTask: (stationId) => {
+        if (!stationId) {
+          this.pinnedTaskId = null;
+        } else {
+          this.pinnedTaskId = this.pinnedTaskId === stationId ? null : stationId;
+        }
+        this.lastHudUpdate = 0;
+      },
       onJoystick: (x, y) => {
         this.joyX = x;
         this.joyY = y;
@@ -343,13 +380,18 @@ export class GameController {
         if (this.f4t.active) {
           if (this.f4t.isHost) {
             this.engine.settings = { ...this.prefs.settings };
+            this.engine.ensureSeats();
             this.syncF4TRoster(this.f4t.participants);
             this.broadcastF4TSnapshot();
           }
         } else if (this.net.connected) {
           if (this.onlineIsHost) this.net.sendUpdateSettings(this.prefs.settings);
         } else {
-          this.syncRoster();
+          this.engine.settings = { ...this.prefs.settings };
+          this.engine.ensureSeats();
+          if (patch.playerCount !== undefined) {
+            this.syncRoster();
+          }
         }
         this.renderCurrentLobby();
       },
@@ -358,13 +400,28 @@ export class GameController {
           this.net.sendKickPlayer(targetId);
         }
       },
+      onKickOut: (targetId) => this.handleKickOut(targetId),
+      onKickIn: (targetId) => this.handleKickIn(targetId),
+      onSwitchSeat: (fromId, toSeat) => this.handleSwitchSeat(fromId, toSeat),
+      onToggleJoinNext: (queued) => this.handleToggleJoinNext(queued),
+      onFollowPlayer: (targetId) => {
+        const local = this.engine.localPlayer;
+        if (!local || (local.alive && local.inMatch !== false) || this.fsm.phase !== 'PLAYING') return;
+        this.ghostFollowId = targetId;
+        const target = targetId ? this.engine.players.find((p) => p.id === targetId && p.alive) : null;
+        this.showToast(target ? `Following ${target.name}` : 'Free camera', 'info');
+      },
+      onOpenViewers: () =>
+        this.menus.openViewersModal(
+          this.engine.players,
+          this.isCurrentHost(),
+          this.screen === 'LOBBY',
+          this.engine.camWatchingCount,
+          this.ghostFollowId
+        ),
       onLobbyChat: (text) => {
         if (this.f4t.active) {
-          if (this.f4t.isHost) {
-            this.appendF4TLobbyChat(this.f4t.me?.id ?? '', text);
-          } else if (this.f4t.hostId) {
-            this.f4t.sendTcp(this.f4t.hostId, { t: 'f4t_lobby_chat', text });
-          }
+          this.sendF4TLobbyChat(text);
           return;
         }
         if (this.net.connected) this.net.sendLobbyChat(text);
@@ -562,6 +619,7 @@ export class GameController {
     };
 
     this.disposer.listen(this.canvas, 'pointerdown', (e: PointerEvent) => {
+      if (this.screen === 'GAME') this.hud.closePopovers();
       if (this.prefs.joystickEnabled) return;
       if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
       if (this.dragPointerId !== null) return;
@@ -609,7 +667,7 @@ export class GameController {
       this.taskModal.isOpen ||
       this.minimap.isOpen ||
       this.consoles.isOpen ||
-      this.menus.isSettingsOpen
+      this.menus.hasOpenModal()
     );
   }
 
@@ -628,9 +686,12 @@ export class GameController {
         this.f4tCamViewers.clear();
         this.engine.camWatchingCount = 0;
         this.ghostFollowId = null;
+        this.pinnedTaskId = null;
         this.minimap.toggle(false);
         this.hud.show(false);
       } else if (next === 'ROLE_REVEAL') {
+        this.pinnedTaskId = null;
+        this.engine.meetingTaskRatio = 0;
         this.hud.show(false);
         this.meetingUi.show(false);
         this.menus.hideEjectionCaption();
@@ -640,7 +701,7 @@ export class GameController {
             local.role === 'IMPOSTOR'
               ? this.engine.players.filter((p) => p.role === 'IMPOSTOR' && !p.isLocal)
               : [];
-          this.menus.showRoleReveal(local.role, local.subRole, allies, local.suitIndex, local.visorTint);
+          this.menus.showRoleReveal(local.role, local.subRole, allies, local.suitIndex, local.visorTint, local.hat);
           this.renderer.snapCamera(local.x, local.y);
         }
       } else if (next === 'PLAYING') {
@@ -650,7 +711,10 @@ export class GameController {
         this.hud.show(true);
       } else if (next === 'MEETING_BANNER') {
         const isRemoteGuest = this.net.connected || (this.f4t.active && !this.f4t.isHost);
-        if (isRemoteGuest) this.audio.playMeetingStinger();
+        if (isRemoteGuest) {
+          this.audio.playMeetingStinger();
+          this.engine.meetingTaskRatio = this.engine.getTaskProgress().ratio;
+        }
         this.hud.show(false);
         this.taskModal.close(false);
         this.consoles.close();
@@ -663,7 +727,7 @@ export class GameController {
           const suit = m.reason === 'body' ? (m.bodySuitIndex ?? 0) : (caller?.suitIndex ?? 0);
           const name = m.reason === 'body' ? (m.bodyName ?? 'Crewmate') : (caller?.name ?? 'Crewmate');
           const tint = m.reason === 'body' ? (victim?.visorTint ?? 'sky') : (caller?.visorTint ?? 'sky');
-          this.menus.showMeetingBanner(m.reason, suit, name, tint);
+          this.menus.showMeetingBanner(m.reason, suit, name, tint, (m.reason === 'body' ? victim : caller)?.hat);
         }
       } else if (next === 'MEETING' || next === 'VOTING' || next === 'VOTE_REVEAL') {
         this.hud.show(false);
@@ -694,14 +758,14 @@ export class GameController {
         this.setLocalCameraWatching(false);
         this.minimap.toggle(false);
         if (this.engine.result) {
-          if (isRemoteGuest) {
-            const localRole = this.engine.localPlayer?.role ?? 'CREW';
+          const isSpectator = this.engine.localPlayer?.inMatch === false;
+          const localRole = this.engine.localPlayer?.role ?? 'CREW';
+          if (isRemoteGuest && !isSpectator) {
             this.audio.playVictory(this.engine.result.winner === localRole);
           }
           const rKey = `${this.currentMatchId || this.engine.matchStartTime}-${this.engine.result.reason}-${this.engine.result.durationSec}`;
-          if (rKey !== this.recordedResultKey) {
+          if (!isSpectator && rKey !== this.recordedResultKey) {
             this.recordedResultKey = rKey;
-            const localRole = this.engine.localPlayer?.role ?? 'CREW';
             const won = this.engine.result.winner === localRole;
             this.stats.matches++;
             if (won) {
@@ -722,9 +786,10 @@ export class GameController {
           this.menus.showResults(
             this.engine.result,
             this.engine.players,
-            this.engine.localPlayer?.role ?? 'CREW',
+            localRole,
             this.isCurrentHost(),
-            autoSec
+            autoSec,
+            isSpectator
           );
         }
       }
@@ -745,12 +810,16 @@ export class GameController {
   }
 
   private applyServerSnapshot(snap: NetRoomSnapshot): void {
+    this.onlineHostId = snap.hostId;
     if (!this.f4t.active) {
       this.onlineIsHost = snap.hostId === this.net.id;
     }
     const clockOffsetMs = snap.serverTime - Date.now();
     if (snap.matchId) this.currentMatchId = snap.matchId;
     this.engine.settings = { ...snap.settings };
+    if (typeof snap.tasksDone === 'number' && typeof snap.tasksTotal === 'number') {
+      this.engine.setNetTaskProgress(snap.tasksDone, snap.tasksTotal);
+    }
 
     // Reconcile full authoritative roster by player ID
     const incomingIds = new Set(snap.players.map((p) => p.id));
@@ -773,6 +842,9 @@ export class GameController {
           isBot: rp.isBot,
           isLocal,
           connected: rp.connected,
+          inMatch: rp.inMatch ?? true,
+          wantsNextMatch: Boolean(rp.wantsNextMatch),
+          seatIndex: rp.seatIndex ?? -1,
           x: rp.x,
           y: rp.y,
           vx: rp.vx,
@@ -800,7 +872,7 @@ export class GameController {
           netTasksTotal: rp.tasksTotal,
           stepTimer: 0,
           flashTimer: 0,
-          visualTaskTimer: 0,
+          visualTaskTimer: rp.visualTaskTimer ?? 0,
           lungeTimer: 0,
           lungeDirX: 0,
           lungeDirY: 0,
@@ -817,7 +889,17 @@ export class GameController {
         existing.isBot = rp.isBot;
         existing.isLocal = isLocal;
         existing.connected = rp.connected;
+        if (rp.inMatch !== undefined) existing.inMatch = rp.inMatch;
+        if (rp.wantsNextMatch !== undefined) existing.wantsNextMatch = Boolean(rp.wantsNextMatch);
+        if (rp.seatIndex !== undefined) existing.seatIndex = rp.seatIndex;
+        const wasAlive = existing.alive;
         existing.alive = rp.alive;
+        if (isLocal && wasAlive && !rp.alive && !rp.ejected && snap.phase === 'PLAYING') {
+          this.audio.playEliminate();
+          this.taskModal.close(false);
+          this.consoles.close();
+          this.menus.showKillCutIn(existing);
+        }
         existing.ejected = Boolean(rp.ejected);
         existing.inVentId = rp.inVentId;
         existing.disguisePlayerId = rp.disguisePlayerId ?? null;
@@ -829,6 +911,7 @@ export class GameController {
         if (rp.tasks) existing.tasks = rp.tasks;
         if (rp.tasksDone !== undefined) existing.netTasksDone = rp.tasksDone;
         if (rp.tasksTotal !== undefined) existing.netTasksTotal = rp.tasksTotal;
+        if (rp.visualTaskTimer !== undefined) existing.visualTaskTimer = rp.visualTaskTimer;
         if (isLocal) {
           if (rp.eliminateCooldown !== undefined) existing.eliminateCooldown = rp.eliminateCooldown;
           if (rp.ventCooldown !== undefined) existing.ventCooldown = rp.ventCooldown;
@@ -842,14 +925,19 @@ export class GameController {
           }
         } else {
           if (rp.x > -500 && rp.y > -500) {
-            if (existing.x < -500 || existing.y < -500) {
+            if (existing.x < -500 || existing.y < -500 || Math.hypot(rp.x - existing.x, rp.y - existing.y) > 220) {
               existing.x = rp.x;
               existing.y = rp.y;
-            } else {
-              existing.x += (rp.x - existing.x) * 0.45;
-              existing.y += (rp.y - existing.y) * 0.45;
             }
+            this.remoteTargets.set(existing.id, {
+              x: rp.x,
+              y: rp.y,
+              vx: rp.vx,
+              vy: rp.vy,
+              lastAt: performance.now(),
+            });
           } else {
+            this.remoteTargets.delete(existing.id);
             existing.x = rp.x;
             existing.y = rp.y;
           }
@@ -867,6 +955,10 @@ export class GameController {
     this.engine.bodies = (snap.bodies ?? []).map((b) => ({
       ...b,
       spawnTime: nowPerf - Math.max(0, snap.serverTime - b.spawnTime),
+      noisemakerUntil:
+        b.noisemakerUntil !== undefined
+          ? nowPerf + (b.noisemakerUntil - snap.serverTime)
+          : undefined,
     }));
     if (snap.camWatchingCount !== undefined) {
       this.engine.camWatchingCount = snap.camWatchingCount;
@@ -900,6 +992,9 @@ export class GameController {
       : null;
 
     const doorsClosedNow = Boolean(snap.doorsClosedUntil && snap.doorsClosedUntil > snap.serverTime);
+    for (const vent of snap.ventAnimations ?? []) {
+      if (vent.remaining > 0) this.engine.ventAnims.set(vent.id, vent.remaining);
+    }
     if (doorsClosedNow && !this.prevDoorsClosed && snap.phase === 'PLAYING') {
       this.audio.playDoorSeal();
     }
@@ -947,7 +1042,11 @@ export class GameController {
     }
 
     if (snap.lobbyMessages) {
-      this.lobbyMessages = snap.lobbyMessages;
+      if (this.f4t.active) {
+        this.mergeLobbyMessages(snap.lobbyMessages);
+      } else {
+        this.lobbyMessages = snap.lobbyMessages;
+      }
     }
 
     // Drive screen & FSM strictly from server phase
@@ -959,18 +1058,38 @@ export class GameController {
       this.renderCurrentLobby();
     } else {
       if (this.screen !== 'GAME') this.setScreen('GAME');
-      if (this.fsm.phase !== snap.phase) {
+      const prevPhase = this.fsm.phase;
+      if (prevPhase !== snap.phase) {
+        const enteringMeeting =
+          (snap.phase === 'MEETING_BANNER' || snap.phase === 'MEETING' || snap.phase === 'VOTING') &&
+          prevPhase !== 'MEETING_BANNER' &&
+          prevPhase !== 'MEETING' &&
+          prevPhase !== 'VOTING';
+        if (enteringMeeting) {
+          this.engine.meetingTaskRatio = this.engine.getTaskProgress().ratio;
+        }
         this.fsm.transition(snap.phase, { force: true });
       }
     }
   }
 
   private startMatch(broadcastNet = true): void {
+    const seatedCount = this.engine.players.filter((p) => p.inMatch !== false).length;
+    if (this.engine.settings.botBackfill === false && seatedCount < 3) {
+      this.showToast('Need at least 3 seated players to start.', 'warn');
+      return;
+    }
     this.ai.reset();
     this.keys.clear();
     if (this.f4t.active) {
       if (this.f4t.isHost) {
-        this.syncF4TRoster(this.f4t.participants);
+        this.syncF4TRoster(this.f4t.participants, true);
+        this.engine.seatQueuedSpectators();
+        const syncedSeated = this.engine.players.filter((p) => p.inMatch !== false).length;
+        if (this.engine.settings.botBackfill === false && syncedSeated < 3) {
+          this.showToast('Need at least 3 seated players to start.', 'warn');
+          return;
+        }
         this.engine.startMatch();
         this.setScreen('GAME');
         this.fsm.transition('ROLE_REVEAL', {
@@ -1006,6 +1125,7 @@ export class GameController {
         this.fsm.transition('RESET', { force: true });
         this.ai.reset();
         this.syncF4TRoster(this.f4t.participants);
+        this.engine.seatQueuedSpectators();
         this.setScreen('LOBBY');
         this.fsm.transition('LOBBY', { force: true });
         this.broadcastF4TSnapshot();
@@ -1026,8 +1146,10 @@ export class GameController {
   private resetToMenu(): void {
     this.net.disconnect();
     this.lobbyMessages = [];
+    this.remoteTargets.clear();
     this.fsm.transition('RESET', { force: true });
     this.ai.reset();
+    this.syncRoster();
     this.menus.hideBanner();
     this.menus.hideEjectionCaption();
     this.setScreen('MENU');
@@ -1055,16 +1177,30 @@ export class GameController {
 
     this.keys.add(e.code);
     if (this.screen !== 'GAME' || this.fsm.phase !== 'PLAYING') return;
+    if (e.repeat) return;
+
+    if (e.code === 'KeyU') {
+      this.toggleMute();
+      return;
+    }
+
+    if (e.code === 'KeyM') {
+      if (!this.taskModal.isOpen && !this.consoles.isOpen && !this.menus.hasOpenModal()) {
+        this.toggleMap();
+      }
+      return;
+    }
+
+    if (this.hasOpenModal()) return;
 
     if (e.code === 'Space' || e.code === 'KeyE') {
       e.preventDefault();
-      if (!this.taskModal.isOpen && !this.consoles.isOpen) this.triggerUse();
+      this.triggerUse();
     } else if (e.code === 'KeyR') this.triggerReport();
     else if (e.code === 'KeyQ') this.triggerEliminate();
     else if (e.code === 'KeyV') this.triggerVent();
+    else if (e.code === 'KeyG') this.hud.toggleSabotageMenu();
     else if (e.code === 'KeyF') this.triggerMedicScan();
-    else if (e.code === 'KeyM') this.toggleMap();
-    else if (e.code === 'KeyU') this.toggleMute();
   }
 
   private isCurrentHost(): boolean {
@@ -1092,14 +1228,18 @@ export class GameController {
     const isRemoteGuest = this.net.connected || (this.f4t.active && !this.f4t.isHost);
     if (this.screen === 'LOBBY') {
       this.updateLocalInput(dt);
-      if (this.f4t.active && this.f4t.isHost) this.maybeBroadcastF4TPositions();
+      if (isRemoteGuest) this.interpolateRemotePlayers(dt);
+      if (this.f4t.active && this.f4t.isHost) {
+        this.animateRemoteWalkPhases(dt);
+        this.maybeBroadcastF4TPositions();
+      }
       return;
     }
     if (this.screen !== 'GAME') return;
 
     const phase = this.fsm.phase;
     if (phase === 'PLAYING') {
-      const blockedByUi = this.taskModal.isOpen || this.minimap.isOpen || this.consoles.isOpen;
+      const blockedByUi = this.hasOpenModal();
       if (!blockedByUi) {
         this.updateLocalInput(dt);
       } else {
@@ -1107,6 +1247,15 @@ export class GameController {
         if (local) {
           local.vx = 0;
           local.vy = 0;
+          if (this.lastSentMoving) {
+            this.lastSentMoving = false;
+            this.lastNetMoveAt = performance.now();
+            if (this.f4t.active && !this.f4t.isHost && this.f4t.hostId) {
+              this.f4t.sendUdp(this.f4t.hostId, { t: 'f4t_move', x: Math.round(local.x), y: Math.round(local.y), vx: 0, vy: 0 });
+            } else if (this.net.connected) {
+              this.net.sendMove(local.x, local.y, 0, 0);
+            }
+          }
         }
       }
 
@@ -1115,9 +1264,14 @@ export class GameController {
           const body = this.engine.bodies.find((b) => b.id === bodyId);
           if (body) this.beginMeeting(reporter.id, 'body', body.id);
         });
+        if (this.f4t.active && this.f4t.isHost) {
+          this.animateRemoteWalkPhases(dt);
+        }
+      } else {
+        this.interpolateRemotePlayers(dt);
       }
 
-      const win = this.engine.tickPlaying(dt);
+      const win = this.engine.tickPlaying(dt, this.consoles.isOpen);
       if (win && !isRemoteGuest) {
         this.enterResults();
         if (this.f4t.active && this.f4t.isHost) this.broadcastF4TSnapshot();
@@ -1164,17 +1318,68 @@ export class GameController {
     }
     this.engine.movePlayer(local, dx, dy, dt);
 
+    const isMoving = Math.hypot(local.vx, local.vy) > 4;
+    const justStopped = this.lastSentMoving && !isMoving;
     if (this.f4t.active && !this.f4t.isHost && this.f4t.hostId) {
       const now = performance.now();
-      if (now - this.lastNetMoveAt > 95) {
+      if (justStopped || (isMoving && now - this.lastNetMoveAt >= 50) || now - this.lastNetMoveAt >= 260) {
         this.lastNetMoveAt = now;
+        this.lastSentMoving = isMoving;
         this.f4t.sendUdp(this.f4t.hostId, { t: 'f4t_move', x: Math.round(local.x), y: Math.round(local.y), vx: Math.round(local.vx), vy: Math.round(local.vy) });
       }
     } else if (this.net.connected) {
       const now = performance.now();
-      if (now - this.lastNetMoveAt > 80) {
+      if (justStopped || (isMoving && now - this.lastNetMoveAt >= 50) || now - this.lastNetMoveAt >= 260) {
         this.lastNetMoveAt = now;
+        this.lastSentMoving = isMoving;
         this.net.sendMove(local.x, local.y, local.vx, local.vy);
+      }
+    }
+  }
+
+  /** Keeps remote guest stride/breathing smooth at 60fps on the Free4Talk host screen. */
+  private animateRemoteWalkPhases(dt: number): void {
+    for (let i = 0; i < this.engine.players.length; i++) {
+      const p = this.engine.players[i];
+      if (p.isLocal || p.isBot || p.inVentId) continue;
+      const speed = Math.hypot(p.vx, p.vy);
+      if (speed > 12) {
+        p.walkPhase += dt * (8 + Math.min(6, speed / 45));
+      } else {
+        p.walkPhase = 0;
+        p.breathPhase += dt * 2.6;
+      }
+    }
+  }
+
+  /** Smooth 60fps remote player interpolation with bounded dead-reckoning to remove network stutter. */
+  private interpolateRemotePlayers(dt: number): void {
+    const now = performance.now();
+    const alpha = 1 - Math.exp(-15 * dt);
+    for (let i = 0; i < this.engine.players.length; i++) {
+      const p = this.engine.players[i];
+      if (p.isLocal || p.inVentId) continue;
+      const target = this.remoteTargets.get(p.id);
+      if (target) {
+        const ageSec = Math.min(0.14, Math.max(0, (now - target.lastAt) / 1000));
+        const predX = target.x + target.vx * ageSec;
+        const predY = target.y + target.vy * ageSec;
+        const dx = predX - p.x;
+        const dy = predY - p.y;
+        if (Math.hypot(dx, dy) > 220) {
+          p.x = target.x;
+          p.y = target.y;
+        } else {
+          p.x += dx * alpha;
+          p.y += dy * alpha;
+        }
+      }
+      const speed = Math.hypot(p.vx, p.vy);
+      if (speed > 12) {
+        p.walkPhase += dt * (8 + Math.min(6, speed / 45));
+      } else {
+        p.walkPhase = 0;
+        p.breathPhase += dt * 2.6;
       }
     }
   }
@@ -1186,6 +1391,9 @@ export class GameController {
         : 0;
 
     const local = this.engine.localPlayer;
+    if (this.pinnedTaskId && (!local || local.role !== 'CREW' || !local.tasks.some((tk) => tk.stationId === this.pinnedTaskId && !tk.completed))) {
+      this.pinnedTaskId = null;
+    }
     if (this.ghostFollowId && (!local || local.alive || this.fsm.phase !== 'PLAYING')) {
       this.ghostFollowId = null;
     }
@@ -1204,7 +1412,8 @@ export class GameController {
       nowMs,
       this.prefs.colorblindLabels,
       ejectProg,
-      followTarget
+      followTarget,
+      this.pinnedTaskId
     );
 
     const showFloatingNames =
@@ -1212,12 +1421,12 @@ export class GameController {
       !this.hasOpenModal();
     this.floatingNames.sync(this.renderer.getFloatingNameLabels(), showFloatingNames);
 
-    if (this.minimap.isOpen) this.minimap.draw(this.engine, nowMs);
+    if (this.minimap.isOpen) this.minimap.draw(this.engine, nowMs, this.pinnedTaskId);
     if (this.consoles.isOpen) this.consoles.draw(this.engine, this.renderer, nowMs);
 
     if (this.screen === 'GAME' && this.fsm.phase === 'PLAYING' && nowMs - this.lastHudUpdate > 90) {
       this.lastHudUpdate = nowMs;
-      this.hud.update(this.engine, this.engine.localPlayer, this.lastAvail, this.prefs.hintsSeen, followTarget?.name ?? null);
+      this.hud.update(this.engine, this.engine.localPlayer, this.lastAvail, this.prefs.hintsSeen, followTarget, this.pinnedTaskId);
     }
 
     if (
@@ -1238,7 +1447,7 @@ export class GameController {
 
   private triggerUse(): void {
     const local = this.engine.localPlayer;
-    if (!local) return;
+    if (!local || local.inMatch === false) return;
     const avail = this.engine.getActionAvailability(local);
     const t = avail.useTarget;
     if (!t) return;
@@ -1371,6 +1580,7 @@ export class GameController {
       return;
     }
     this.engine.tryEliminate(local, target);
+    this.lastHudUpdate = 0;
     const win = this.engine.checkWinCondition();
     if (win) this.enterResults();
     if (this.f4t.active && this.f4t.isHost) this.broadcastF4TSnapshot();
@@ -1392,6 +1602,7 @@ export class GameController {
       return;
     }
     this.engine.toggleVent(local, vent.id);
+    this.lastHudUpdate = 0;
     if (this.f4t.active && this.f4t.isHost) this.broadcastF4TSnapshot();
   }
 
@@ -1453,6 +1664,7 @@ export class GameController {
       return;
     }
     if (this.engine.triggerSabotage(kind)) {
+      this.lastHudUpdate = 0;
       if (this.f4t.active && this.f4t.isHost) this.broadcastF4TSnapshot();
       this.showToast(
         kind === 'lights'
@@ -1522,6 +1734,7 @@ export class GameController {
           this.enterResults();
         } else {
           this.engine.resetPlayersToTable();
+          this.ai.beginNextRound();
           this.fsm.transition('PLAYING');
         }
         if (this.f4t.active && this.f4t.isHost) this.broadcastF4TSnapshot();
@@ -1585,6 +1798,7 @@ export class GameController {
 
   private toggleMap(): void {
     if (this.screen !== 'GAME' || this.fsm.phase !== 'PLAYING') return;
+    if (this.taskModal.isOpen || this.consoles.isOpen || this.menus.hasOpenModal()) return;
     this.minimap.toggle(!this.minimap.isOpen);
   }
 
@@ -1682,6 +1896,11 @@ export class GameController {
   private renderCurrentLobby(): void {
     const isHost = this.f4t.active ? this.f4t.isHost : this.net.connected ? this.onlineIsHost : true;
     const viewPrefs = isHost ? this.prefs : { ...this.prefs, settings: this.engine.settings };
+    const activeHostId = this.f4t.active
+      ? (this.f4t.hostId ? `f4t-${this.f4t.hostId}` : null)
+      : this.net.connected
+        ? this.onlineHostId
+        : (this.engine.localPlayer?.id ?? null);
     this.menus.renderLobby(
       viewPrefs,
       this.engine.players,
@@ -1689,11 +1908,99 @@ export class GameController {
       isHost,
       this.net.pingMs,
       this.lobbyMessages,
-      this.f4t.active ? (this.f4t.me?.id ?? null) : null
+      this.f4t.active ? (this.f4t.me?.id ?? null) : null,
+      activeHostId
     );
   }
 
-  private syncF4TRoster(participants: readonly F4TParticipant[]): void {
+  private handleKickOut(targetId: string): void {
+    if (!this.isCurrentHost() || this.screen !== 'LOBBY') return;
+    if (this.f4t.active) {
+      if (this.engine.kickOutPlayer(targetId)) {
+        this.renderCurrentLobby();
+        this.broadcastF4TSnapshot();
+      }
+      return;
+    }
+    if (this.net.connected) {
+      this.net.sendKickOut(targetId);
+      return;
+    }
+    if (this.engine.kickOutPlayer(targetId)) {
+      this.renderCurrentLobby();
+    }
+  }
+
+  private handleToggleJoinNext(queued: boolean): void {
+    const local = this.engine.localPlayer;
+    if (!local || local.inMatch !== false) return;
+    if (this.f4t.active) {
+      if (this.f4t.isHost) {
+        if (this.engine.setJoinNext(local.id, queued)) {
+          this.showToast(queued ? 'Queued for next match.' : 'Removed from queue.', 'ok');
+          this.broadcastF4TSnapshot();
+        }
+      } else if (this.f4t.hostId) {
+        this.f4t.sendTcp(this.f4t.hostId, { t: 'f4t_join_next', queued });
+        this.showToast(queued ? 'Queued for next match.' : 'Removed from queue.', 'ok');
+      }
+      return;
+    }
+    if (this.net.connected) {
+      this.net.sendJoinNext(queued);
+      this.showToast(queued ? 'Queued for next match.' : 'Removed from queue.', 'ok');
+      return;
+    }
+    if (this.engine.setJoinNext(local.id, queued)) {
+      this.showToast(queued ? 'Queued for next match.' : 'Removed from queue.', 'ok');
+    }
+  }
+
+  private handleKickIn(targetId: string): void {
+    if (!this.isCurrentHost() || this.screen !== 'LOBBY') return;
+    if (this.f4t.active) {
+      if (this.engine.kickInPlayer(targetId)) {
+        this.renderCurrentLobby();
+        this.broadcastF4TSnapshot();
+      } else {
+        this.showToast('No open seats left.', 'warn');
+      }
+      return;
+    }
+    if (this.net.connected) {
+      this.net.sendKickIn(targetId);
+      return;
+    }
+    if (this.engine.kickInPlayer(targetId)) {
+      this.renderCurrentLobby();
+    } else {
+      this.showToast('No open seats left.', 'warn');
+    }
+  }
+
+  private handleSwitchSeat(fromId: string, toSeat: number): void {
+    if (this.screen !== 'LOBBY') return;
+    if (this.f4t.active) {
+      if (this.f4t.isHost) {
+        if (this.engine.switchSeat(fromId, toSeat)) {
+          this.renderCurrentLobby();
+          this.broadcastF4TSnapshot();
+        }
+      } else if (this.f4t.hostId) {
+        this.f4t.sendTcp(this.f4t.hostId, { t: 'f4t_seat', toSeat });
+      }
+      return;
+    }
+    if (this.net.connected) {
+      this.net.sendSwitchSeat(this.onlineIsHost ? fromId : undefined, toSeat);
+      return;
+    }
+    if (this.engine.switchSeat(fromId, toSeat)) {
+      this.renderCurrentLobby();
+    }
+  }
+
+  private syncF4TRoster(participants: readonly F4TParticipant[], forceFreshRoster = false): void {
     const meId = this.f4t.me?.id;
     const effectiveList =
       this.f4t.me && !participants.some((p) => p.id === this.f4t.me!.id)
@@ -1708,7 +2015,7 @@ export class GameController {
     const nextPlayers: Player[] = [];
     const usedSuits = new Set<number>();
 
-    const isMidMatch = this.fsm.phase !== 'LOBBY';
+    const isMidMatch = !forceFreshRoster && this.fsm.phase !== 'LOBBY';
     effectiveList.forEach((pt, idx) => {
       const prev = existingByF4t.get(pt.id);
       const isLocal = pt.id === meId;
@@ -1766,6 +2073,8 @@ export class GameController {
         isBot: false,
         isLocal,
         connected: true,
+        inMatch: prev ? (prev.inMatch ?? true) : !isMidMatch,
+        seatIndex: prev ? (prev.seatIndex ?? idx) : (isMidMatch ? -1 : idx),
       });
     });
 
@@ -1784,14 +2093,18 @@ export class GameController {
 
     const targetCount = this.prefs.settings.botBackfill === false ? 0 : Math.max(4, Math.min(10, this.prefs.settings.playerCount));
     const botNames = ['Nova', 'Orin', 'Vega', 'Kestrel', 'Luma', 'Taro', 'Sora', 'Miro', 'Juno', 'Aero'];
+    let activeCount = nextPlayers.filter((p) => p.inMatch !== false).length;
     let bi = 0;
-    while (nextPlayers.length < targetCount && bi < 10) {
+    while (activeCount < targetCount && bi < 10) {
       let suit = 0;
       for (let s = 0; s < SUIT_PALETTES.length; s++) {
         if (!usedSuits.has(s)) { suit = s; break; }
       }
       usedSuits.add(suit);
-      const sp = SPAWN_POINTS[nextPlayers.length % SPAWN_POINTS.length];
+      const usedSeats = new Set(nextPlayers.filter((p) => p.inMatch !== false && typeof p.seatIndex === 'number').map((p) => p.seatIndex!));
+      let seat = 0;
+      while (usedSeats.has(seat) && seat < targetCount) seat++;
+      const sp = SPAWN_POINTS[seat % SPAWN_POINTS.length];
       nextPlayers.push({
         id: `bot-${bi + 1}`,
         name: botNames[bi % botNames.length],
@@ -1805,6 +2118,8 @@ export class GameController {
         isBot: true,
         isLocal: false,
         connected: true,
+        inMatch: true,
+        seatIndex: seat,
         x: sp.x,
         y: sp.y,
         vx: 0,
@@ -1835,45 +2150,96 @@ export class GameController {
         lungeDirY: 0,
         trailTimer: 0,
       });
+      activeCount++;
       bi++;
     }
     this.engine.players = nextPlayers;
+    this.engine.ensureSeats();
   }
 
-  private appendF4TLobbyChat(fromF4tId: string, text: string): void {
+  private sendF4TLobbyChat(text: string): void {
     const clean = text.trim().slice(0, 100);
     if (!clean) return;
-    const sender = this.engine.players.find((p) => p.f4tId === fromF4tId);
-    this.lobbyMessages.push({
-      id: `lc-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+    const myId = this.f4t.me?.id ?? '';
+    const sender = this.engine.players.find((p) => p.f4tId === myId);
+    const msg = {
+      id: `lc-${Date.now()}-${myId.slice(0, 6)}-${Math.floor(Math.random() * 9999)}`,
       senderName: sender?.name ?? 'Crew',
-      f4tId: fromF4tId || undefined,
-      suitIndex: sender?.suitIndex ?? 0,
+      f4tId: myId || undefined,
+      suitIndex: sender?.suitIndex ?? this.prefs.suitIndex,
       text: clean,
-    });
+    };
+    this.appendF4TLobbyChat(msg);
+    this.f4t.broadcastTcp({ t: 'f4t_lobby_chat', msg, text: clean });
+  }
+
+  private appendF4TLobbyChat(
+    entryOrFrom: string | { id: string; senderName: string; f4tId?: string; suitIndex: number; text: string },
+    text?: string
+  ): void {
+    let msg: { id: string; senderName: string; f4tId?: string; suitIndex: number; text: string };
+    if (typeof entryOrFrom === 'string') {
+      const clean = (text ?? '').trim().slice(0, 100);
+      if (!clean) return;
+      const sender = this.engine.players.find((p) => p.f4tId === entryOrFrom);
+      msg = {
+        id: `lc-${Date.now()}-${entryOrFrom.slice(0, 6)}-${Math.floor(Math.random() * 9999)}`,
+        senderName: sender?.name ?? 'Crew',
+        f4tId: entryOrFrom || undefined,
+        suitIndex: sender?.suitIndex ?? 0,
+        text: clean,
+      };
+    } else {
+      const clean = entryOrFrom.text.trim().slice(0, 100);
+      if (!clean) return;
+      msg = { ...entryOrFrom, text: clean };
+    }
+    if (this.lobbyMessages.some((m) => m.id === msg.id)) return;
+    this.lobbyMessages.push(msg);
     if (this.lobbyMessages.length > 30) this.lobbyMessages.shift();
-    this.renderCurrentLobby();
-    this.broadcastF4TSnapshot();
+    if (this.screen === 'LOBBY') this.renderCurrentLobby();
+  }
+
+  private mergeLobbyMessages(incoming: readonly { id: string; senderName: string; f4tId?: string; text: string; suitIndex: number }[]): void {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    const seen = new Set(this.lobbyMessages.map((m) => m.id));
+    let changed = false;
+    for (const m of incoming) {
+      if (!m || typeof m.id !== 'string' || typeof m.text !== 'string' || seen.has(m.id)) continue;
+      seen.add(m.id);
+      this.lobbyMessages.push(m);
+      changed = true;
+    }
+    if (changed && this.lobbyMessages.length > 30) {
+      this.lobbyMessages = this.lobbyMessages.slice(-30);
+    }
   }
 
   private maybeBroadcastF4TPositions(): void {
     const now = performance.now();
-    if (now - this.lastF4TPosBroadcastAt < 95) return;
+    if (now - this.lastF4TPosBroadcastAt < 50) return;
     this.lastF4TPosBroadcastAt = now;
-    this.f4t.broadcastUdp({
-      t: 'f4t_pos',
-      p: this.engine.players.map((p) => {
-        const hidden = Boolean(p.inVentId);
-        return [
-          p.id,
-          hidden ? -999 : Math.round(p.x),
-          hidden ? -999 : Math.round(p.y),
-          hidden ? 0 : Math.round(p.vx),
-          hidden ? 0 : Math.round(p.vy),
-          p.facingX >= 0 ? 1 : -1,
-        ];
-      }),
-    });
+    for (const pt of this.f4t.participants) {
+      if (pt.id === this.f4t.me?.id) continue;
+      const viewer = this.engine.players.find((p) => p.f4tId === pt.id);
+      const viewerIsSpectator = viewer?.inMatch === false;
+      const viewerIsImp = !viewerIsSpectator && viewer?.role === 'IMPOSTOR';
+      this.f4t.sendUdp(pt.id, {
+        t: 'f4t_pos',
+        p: this.engine.players.map((p) => {
+          const canSeeVent = (p.f4tId === pt.id && !viewerIsSpectator) || (viewerIsImp && p.role === 'IMPOSTOR');
+          const hidden = Boolean(p.inVentId && !canSeeVent);
+          return [
+            p.id,
+            hidden ? -999 : Math.round(p.x),
+            hidden ? -999 : Math.round(p.y),
+            hidden ? 0 : Math.round(p.vx),
+            hidden ? 0 : Math.round(p.vy),
+            p.facingX >= 0 ? 1 : -1,
+          ];
+        }),
+      });
+    }
   }
 
   private broadcastF4TSnapshot(): void {
@@ -1885,12 +2251,13 @@ export class GameController {
     for (const pt of this.f4t.participants) {
       if (pt.id === this.f4t.me?.id) continue;
       const viewer = this.engine.players.find((p) => p.f4tId === pt.id);
-      const viewerIsImp = viewer?.role === 'IMPOSTOR';
+      const viewerIsSpectator = viewer?.inMatch === false;
+      const viewerIsImp = !viewerIsSpectator && viewer?.role === 'IMPOSTOR';
       const viewerAlive = Boolean(viewer?.alive);
 
       let safeMeeting = null;
       if (this.engine.meeting) {
-        const filteredMessages = viewerAlive
+        const filteredMessages = viewerAlive || viewerIsSpectator
           ? this.engine.meeting.messages.filter((m) => m.channel !== 'ghost')
           : this.engine.meeting.messages;
         let safeVotes = this.engine.meeting.votes;
@@ -1939,9 +2306,9 @@ export class GameController {
         settings: this.engine.settings,
         players: this.engine.players.map((p) => {
           const isSelf = p.f4tId === pt.id;
-          const canSeeRole = revealAll || isSelf || (viewerIsImp && p.role === 'IMPOSTOR');
-          const canSeeVent = revealAll || isSelf || (viewerIsImp && p.role === 'IMPOSTOR');
-          const canSeeDisguiseId = revealAll || isSelf || (viewerIsImp && p.role === 'IMPOSTOR');
+          const canSeeRole = revealAll || (isSelf && !viewerIsSpectator) || (viewerIsImp && p.role === 'IMPOSTOR');
+          const canSeeVent = revealAll || (isSelf && !viewerIsSpectator) || (viewerIsImp && p.role === 'IMPOSTOR');
+          const canSeeDisguiseId = revealAll || (isSelf && !viewerIsSpectator) || (viewerIsImp && p.role === 'IMPOSTOR');
           let disguiseLook = null;
           if (p.disguisePlayerId && !canSeeDisguiseId) {
             const target = this.engine.players.find((o) => o.id === p.disguisePlayerId);
@@ -1968,6 +2335,9 @@ export class GameController {
             cardStyle: p.cardStyle,
             isBot: p.isBot,
             connected: p.connected,
+            inMatch: p.inMatch !== false,
+            wantsNextMatch: Boolean(p.wantsNextMatch),
+            seatIndex: typeof p.seatIndex === 'number' ? p.seatIndex : -1,
             x: hiddenInVent ? -999 : Math.round(p.x),
             y: hiddenInVent ? -999 : Math.round(p.y),
             vx: hiddenInVent ? 0 : Math.round(p.vx),
@@ -1991,12 +2361,42 @@ export class GameController {
             tasks: isSelf ? p.tasks : undefined,
             tasksDone: p.tasks.filter((t) => t.completed).length,
             tasksTotal: p.tasks.length,
+            visualTaskTimer: (() => {
+              if (!p.alive || !viewer || p.visualTaskTimer <= 0) return 0;
+              if (!viewer.alive || isSelf) return p.visualTaskTimer;
+              if (viewer.inVentId || p.inVentId) return 0;
+              const vision =
+                this.engine.sabotage?.id === 'lights' && viewer.role === 'CREW'
+                  ? 195 * this.engine.settings.visionMultiplier
+                  : 445 * this.engine.settings.visionMultiplier;
+              return Math.hypot(viewer.x - p.x, viewer.y - p.y) <= vision &&
+                hasLineOfSight(viewer.x, viewer.y, p.x, p.y, this.engine.doors)
+                ? p.visualTaskTimer
+                : 0;
+            })(),
           };
         }),
         bodies: this.engine.bodies.map((b) => ({
           ...b,
           spawnTime: nowWall - Math.max(0, nowPerf - b.spawnTime),
+          noisemakerUntil:
+            b.noisemakerUntil !== undefined
+              ? nowWall + (b.noisemakerUntil - nowPerf)
+              : undefined,
         })),
+        ventAnimations: [...this.engine.ventAnims.entries()].flatMap(([id, remaining]) => {
+          const vent = getVentById(id);
+          if (!viewer || !vent || remaining <= 0 || (viewer.alive && viewer.inVentId)) return [];
+          const vision =
+            this.engine.sabotage?.id === 'lights' && viewer.role === 'CREW'
+              ? 195 * this.engine.settings.visionMultiplier
+              : 445 * this.engine.settings.visionMultiplier;
+          const visible =
+            !viewer.alive ||
+            (Math.hypot(viewer.x - vent.x, viewer.y - vent.y) <= vision &&
+              hasLineOfSight(viewer.x, viewer.y, vent.x, vent.y, this.engine.doors));
+          return visible ? [{ id, remaining }] : [];
+        }),
         noiseAlert: this.engine.noiseAlert
           ? { ...this.engine.noiseAlert, until: nowWall + Math.max(0, this.engine.noiseAlert.until - nowPerf) }
           : null,
@@ -2036,6 +2436,27 @@ export class GameController {
     const msg = raw as Record<string, unknown>;
     const type = String(msg.t || '');
 
+    // Handle direct Free4Talk lobby chat for BOTH hosts and guests (zero host bottleneck)
+    if (type === 'f4t_lobby_chat') {
+      const lastLobbyAt = this.f4tLobbyChatAt.get(from) ?? 0;
+      if (Date.now() - lastLobbyAt < 450) return;
+      this.f4tLobbyChatAt.set(from, Date.now());
+      const rawMsg = msg.msg as { id?: unknown; senderName?: unknown; suitIndex?: unknown; text?: unknown } | undefined;
+      if (rawMsg && typeof rawMsg.text === 'string' && typeof rawMsg.id === 'string') {
+        const sender = this.engine.players.find((p) => p.f4tId === from);
+        this.appendF4TLobbyChat({
+          id: rawMsg.id.slice(0, 64),
+          senderName: sender?.name ?? (typeof rawMsg.senderName === 'string' ? rawMsg.senderName.slice(0, 18) : 'Crew'),
+          f4tId: from,
+          suitIndex: sender?.suitIndex ?? (typeof rawMsg.suitIndex === 'number' ? rawMsg.suitIndex : 0),
+          text: rawMsg.text,
+        });
+      } else if (typeof msg.text === 'string') {
+        this.appendF4TLobbyChat(from, msg.text);
+      }
+      return;
+    }
+
     if (this.f4t.isHost) {
       const sender = this.engine.players.find((p) => p.f4tId === from);
       const applyValidatedProfile = (p: Player, data: Record<string, unknown>) => {
@@ -2072,7 +2493,8 @@ export class GameController {
         const rawX = Math.max(80, Math.min(WORLD_W - 80, Number(msg.x)));
         const rawY = Math.max(60, Math.min(WORLD_H - 60, Number(msg.y)));
         if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
-          const maxStep = 240 * Math.max(0.8, this.engine.settings.speedMultiplier) * dtSec + 28;
+          const spdMult = sender.alive ? 1 : 1.15;
+          const maxStep = 240 * Math.max(0.8, this.engine.settings.speedMultiplier) * spdMult * dtSec + 28;
           const dist = Math.hypot(rawX - sender.x, rawY - sender.y);
           const scale = dist > maxStep ? maxStep / dist : 1;
           const tx = sender.x + (rawX - sender.x) * scale;
@@ -2097,12 +2519,21 @@ export class GameController {
         applyValidatedProfile(sender, msg);
         this.renderCurrentLobby();
         this.broadcastF4TSnapshot();
-      } else if (type === 'f4t_lobby_chat' && typeof msg.text === 'string') {
-        const lastLobbyAt = this.f4tLobbyChatAt.get(from) ?? 0;
-        if (Date.now() - lastLobbyAt < 650) return;
-        this.f4tLobbyChatAt.set(from, Date.now());
-        this.appendF4TLobbyChat(from, msg.text);
-      } else if (type === 'f4t_action' && sender) {
+      } else if (type === 'f4t_join_next' && sender) {
+        if (this.engine.setJoinNext(sender.id, Boolean(msg.queued))) {
+          if (this.screen === 'LOBBY') this.renderCurrentLobby();
+          this.broadcastF4TSnapshot();
+        }
+      } else if (type === 'f4t_seat' && sender && this.fsm.phase === 'LOBBY') {
+        const toSeat = Math.round(Number(msg.toSeat));
+        const occupant = this.engine.players.find(
+          (p) => p.id !== sender.id && p.inMatch !== false && p.seatIndex === toSeat
+        );
+        if (!occupant && this.engine.switchSeat(sender.id, toSeat)) {
+          this.renderCurrentLobby();
+          this.broadcastF4TSnapshot();
+        }
+      } else if (type === 'f4t_action' && sender && sender.inMatch !== false) {
         const act = String(msg.a || '');
         if (act === 'task' && this.fsm.phase === 'PLAYING' && sender.role === 'CREW' && !sender.inVentId && typeof msg.stationId === 'string') {
           const st = TASK_STATIONS.find((s) => s.id === msg.stationId);
@@ -2118,12 +2549,12 @@ export class GameController {
           if (win) this.enterResults();
         } else if (act === 'report' && this.fsm.phase === 'PLAYING' && sender.alive && !sender.inVentId && typeof msg.bodyId === 'string') {
           const body = this.engine.bodies.find((b) => b.id === msg.bodyId);
-          if (body && Math.hypot(body.x - sender.x, body.y - sender.y) <= REPORT_RADIUS + 80) {
+          if (body && Math.hypot(body.x - sender.x, body.y - sender.y) <= REPORT_RADIUS + 80 && hasLineOfSight(sender.x, sender.y, body.x, body.y, this.engine.doors)) {
             this.beginMeeting(sender.id, 'body', body.id);
           }
         } else if (act === 'scan' && this.fsm.phase === 'PLAYING' && sender.alive && !sender.inVentId && sender.subRole === 'MEDIC' && !sender.medicScanUsed && typeof msg.bodyId === 'string') {
           const body = this.engine.bodies.find((b) => b.id === msg.bodyId);
-          if (body && !body.scanned && Math.hypot(body.x - sender.x, body.y - sender.y) <= REPORT_RADIUS + 80) {
+          if (body && !body.scanned && Math.hypot(body.x - sender.x, body.y - sender.y) <= REPORT_RADIUS + 80 && hasLineOfSight(sender.x, sender.y, body.x, body.y, this.engine.doors)) {
             this.engine.scanBodyAsMedic(sender, body);
           }
         } else if (act === 'emergency' && this.fsm.phase === 'PLAYING' && sender.alive && !sender.inVentId && !this.engine.sabotage && this.engine.meetingCooldown <= 0 && sender.emergenciesLeft > 0) {
@@ -2136,7 +2567,7 @@ export class GameController {
           const isNodeB = msg.node === 'B' && this.engine.sabotage.fixBX !== undefined && this.engine.sabotage.fixBY !== undefined;
           const fx = isNodeB ? this.engine.sabotage.fixBX! : this.engine.sabotage.fixX;
           const fy = isNodeB ? this.engine.sabotage.fixBY! : this.engine.sabotage.fixY;
-          if (Math.hypot(sender.x - fx, sender.y - fy) <= INTERACT_RADIUS + 110) {
+          if (Math.hypot(sender.x - fx, sender.y - fy) <= INTERACT_RADIUS + 110 && hasLineOfSight(sender.x, sender.y, fx, fy, this.engine.doors)) {
             this.engine.fixSabotageNode(isNodeB ? 'B' : 'A');
           }
         } else if (act === 'vent' && this.fsm.phase === 'PLAYING' && sender.alive && (sender.role === 'IMPOSTOR' || sender.subRole === 'ENGINEER')) {
@@ -2145,7 +2576,7 @@ export class GameController {
             this.engine.toggleVent(sender, sender.inVentId);
           } else if (nextVentId && !sender.inVentId) {
             const v = getVentById(nextVentId) ?? VENTS.find((vv) => vv.id === nextVentId);
-            if (v && Math.hypot(v.x - sender.x, v.y - sender.y) <= 130) {
+            if (v && Math.hypot(v.x - sender.x, v.y - sender.y) <= 130 && hasLineOfSight(sender.x, sender.y, v.x, v.y, this.engine.doors)) {
               this.engine.toggleVent(sender, nextVentId);
             }
           } else if (nextVentId && sender.inVentId) {
@@ -2161,7 +2592,7 @@ export class GameController {
           if (msg.active) this.f4tCamViewers.add(from);
           else this.f4tCamViewers.delete(from);
           this.engine.camWatchingCount = this.f4tCamViewers.size;
-        } else if (act === 'chat' && this.engine.meeting && (this.fsm.phase === 'MEETING' || this.fsm.phase === 'VOTING') && typeof msg.text === 'string') {
+        } else if (act === 'chat' && this.engine.meeting && (this.fsm.phase === 'MEETING' || this.fsm.phase === 'VOTING' || this.fsm.phase === 'VOTE_REVEAL') && typeof msg.text === 'string') {
           const lastAt = this.f4tChatAt.get(from) ?? 0;
           if (Date.now() - lastAt < 650) return;
           this.f4tChatAt.set(from, Date.now());
@@ -2170,7 +2601,7 @@ export class GameController {
           this.meetingUi.update(
             this.engine,
             this.fsm.phase === 'VOTING',
-            false,
+            this.fsm.phase === 'VOTE_REVEAL',
             this.prefs.hintsSeen,
             this.isCurrentHost()
           );
@@ -2187,26 +2618,25 @@ export class GameController {
         const p = this.engine.players.find((pl) => pl.id === id);
         if (!p || p.isLocal) continue;
         if (x < -500 || y < -500) {
+          this.remoteTargets.delete(p.id);
           p.x = x;
           p.y = y;
           p.vx = 0;
           p.vy = 0;
           continue;
         }
-        if (p.x < -500 || p.y < -500) {
+        if (p.x < -500 || p.y < -500 || Math.hypot(x - p.x, y - p.y) > 220) {
           p.x = x;
           p.y = y;
-        } else {
-          p.x += (x - p.x) * 0.5;
-          p.y += (y - p.y) * 0.5;
         }
+        this.remoteTargets.set(p.id, { x, y, vx, vy, lastAt: performance.now() });
         p.vx = vx;
         p.vy = vy;
         p.facingX = fx;
       }
     } else if (type === 'f4t_snap' && msg.snap) {
       const snap = msg.snap as NetRoomSnapshot;
-      if (snap.lobbyMessages) this.lobbyMessages = snap.lobbyMessages;
+      if (snap.lobbyMessages) this.mergeLobbyMessages(snap.lobbyMessages);
       this.applyServerSnapshot(snap);
     }
   }

@@ -316,6 +316,9 @@ export interface Player {
   isBot: boolean;
   isLocal: boolean;
   connected: boolean;
+  inMatch?: boolean;
+  wantsNextMatch?: boolean;
+  seatIndex?: number;
   x: number;
   y: number;
   vx: number;
@@ -406,6 +409,7 @@ export interface QuickPhrase {
 export interface MeetingState {
   callerId: string;
   reason: 'emergency' | 'body';
+  bodyId?: string;
   bodySuitIndex?: number;
   bodyName?: string;
   bodyRoomName?: string;
@@ -517,6 +521,9 @@ export interface NetRoomSnapshot {
     cardStyle?: CardStyle;
     isBot: boolean;
     connected: boolean;
+    inMatch?: boolean;
+    wantsNextMatch?: boolean;
+    seatIndex?: number;
     x: number;
     y: number;
     vx: number;
@@ -540,6 +547,7 @@ export interface NetRoomSnapshot {
     tasks?: PlayerTaskState[];
     tasksDone?: number;
     tasksTotal?: number;
+    visualTaskTimer?: number;
   }>;
   bodies: DownedBody[];
   noiseAlert?: NoiseAlert | null;
@@ -547,6 +555,7 @@ export interface NetRoomSnapshot {
   sabotageCooldown?: number;
   doorCooldown?: number;
   doorsClosedUntil?: number;
+  ventAnimations?: Array<{ id: string; remaining: number }>;
   camWatchingCount?: number;
   tasksDone: number;
   tasksTotal: number;

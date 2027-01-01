@@ -44,6 +44,12 @@ export interface MenuCallbacks {
   onResetStats?: () => void;
   onEndMatch?: () => void;
   onKickPlayer?: (targetId: string) => void;
+  onKickOut?: (targetId: string) => void;
+  onKickIn?: (targetId: string) => void;
+  onSwitchSeat?: (fromId: string, toSeat: number) => void;
+  onToggleJoinNext?: (queued: boolean) => void;
+  onFollowPlayer?: (targetId: string | null) => void;
+  onOpenViewers?: () => void;
   onCopyRoomCode?: (code: string) => void;
   onLobbyChat?: (text: string) => void;
 }
@@ -62,10 +68,13 @@ export class MenusOverlay {
   private bannerEl: HTMLDivElement;
   private ejectEl: HTMLDivElement;
   private settingsEl: HTMLDivElement;
+  private cutInEl: HTMLDivElement;
   private cb: MenuCallbacks;
   private lobbyTab: 'match' | 'style' | 'rules' = 'match';
+  private swapFromId: string | null = null;
   private ejectTextTimer: number | null = null;
   private resultsTimer: number | null = null;
+  private cutInTimer: number | null = null;
   private lastOnlineStatus: string | null = null;
   private lobbyInteracting = false;
   private pendingLobbyArgs: Parameters<MenusOverlay['renderLobby']> | null = null;
@@ -94,6 +103,9 @@ export class MenusOverlay {
     this.settingsEl.setAttribute('role', 'dialog');
     this.settingsEl.setAttribute('aria-modal', 'true');
     this.settingsEl.setAttribute('aria-label', 'Settings');
+    this.cutInEl = document.createElement('div');
+    this.cutInEl.className = 'kill-cutin hidden';
+    this.cutInEl.setAttribute('aria-live', 'assertive');
 
     this.settingsEl.addEventListener('click', (e) => {
       if (e.target === this.settingsEl) this.closeSettings();
@@ -156,6 +168,7 @@ export class MenusOverlay {
     parent.appendChild(this.bannerEl);
     parent.appendChild(this.ejectEl);
     parent.appendChild(this.settingsEl);
+    parent.appendChild(this.cutInEl);
   }
 
   renderMainMenu(prefs: SavedPrefs, onlineStatus: string | null, stats?: CareerStats): void {
@@ -228,7 +241,7 @@ export class MenusOverlay {
     this.menuEl.querySelector('[data-open-settings]')?.addEventListener('click', () => this.openSettings(prefs));
   }
 
-  private openHowToModal(activeTab: 'basics' | 'roles' | 'controls' = 'basics'): void {
+  openHowToModal(activeTab: 'basics' | 'roles' | 'controls' = 'basics'): void {
     this.onlineEl.setAttribute('aria-label', 'How to play');
 
     const basicsHtml = `
@@ -388,6 +401,115 @@ export class MenusOverlay {
     this.onlineEl.classList.add('hidden');
   }
 
+  openViewersModal(
+    players: Player[],
+    isHost: boolean,
+    isLobby: boolean,
+    camWatchingCount = 0,
+    followedId: string | null = null
+  ): void {
+    const viewers = players.filter((p) => p.inMatch === false);
+    const local = players.find((p) => p.isLocal);
+    const localIsSpectator = Boolean(local && local.inMatch === false);
+    const canDirectFollow = Boolean(!isLobby && local && (!local.alive || local.inMatch === false));
+    const livingPlayers = players.filter((p) => p.inMatch !== false && p.alive && !p.inVentId);
+    this.onlineEl.setAttribute('aria-label', 'Watching');
+    this.onlineEl.innerHTML = `
+      <div class="game-dialog viewers-dialog">
+        <div class="dialog-header">
+          <span class="dialog-title">WATCHING (${viewers.length})</span>
+          <button type="button" class="btn-icon-sq" data-close aria-label="Close watchers">${iconSvg('close', 18)}</button>
+        </div>
+        ${
+          localIsSpectator
+            ? `<button type="button" class="btn-chunky ${local?.wantsNextMatch ? 'btn-play' : 'btn-cobalt'} join-next-btn" data-join-next>
+                ${iconSvg(local?.wantsNextMatch ? 'check' : 'play', 16)}
+                <span>${local?.wantsNextMatch ? 'QUEUED FOR NEXT MATCH' : 'JOIN NEXT MATCH'}</span>
+              </button>`
+            : ''
+        }
+        ${
+          canDirectFollow
+            ? `<div class="watch-section">
+                <div class="watch-head">
+                  <span>FOLLOW PLAYER</span>
+                  ${followedId ? `<button type="button" class="btn-chip watch-free-btn" data-follow-id="FREE">FREE CAM</button>` : ''}
+                </div>
+                <div class="watch-grid">
+                  ${livingPlayers
+                    .map(
+                      (p) => `
+                    <button type="button" class="watch-chip ${followedId === p.id ? 'is-active' : ''}" data-follow-id="${esc(p.id)}">
+                      ${suitPortraitSvg(p.suitIndex, 20, p.visorTint, p.hat)}
+                      <span>${esc(p.name)}</span>
+                    </button>`
+                    )
+                    .join('')}
+                </div>
+              </div>`
+            : ''
+        }
+        <div class="viewers-list">
+          ${
+            viewers.length === 0
+              ? `<div class="viewers-empty">No viewers watching right now.</div>`
+              : viewers
+                  .map(
+                    (p) => `
+                <div class="viewer-row">
+                  <div class="viewer-id">
+                    ${suitPortraitSvg(p.suitIndex, 24, p.visorTint, p.hat)}
+                    ${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '110px', height: '16px', color: '#f8fafc', fontSize: '12px' }) : `<b>${esc(p.name)}</b>`}
+                    ${p.isLocal ? `<em class="you-mini">YOU</em>` : ''}
+                    ${p.isBot ? `<em class="bot-mini">BOT</em>` : ''}
+                  </div>
+                  <div class="viewer-right">
+                    ${p.wantsNextMatch ? `<span class="viewer-next-badge">NEXT</span>` : ''}
+                    <span class="viewer-tag">${isLobby ? 'OUT' : 'WATCHING'}</span>
+                    ${
+                      isLobby && isHost
+                        ? `<button type="button" class="seat-btn is-in" data-viewer-in="${esc(p.id)}" aria-label="Kick ${esc(p.name)} in">${iconSvg('kickIn', 13)}<span>IN</span></button>`
+                        : ''
+                    }
+                  </div>
+                </div>`
+                  )
+                  .join('')
+          }
+        </div>
+        ${
+          !isLobby && camWatchingCount > 0
+            ? `<div class="viewers-foot">Camera feeds active: ${camWatchingCount}</div>`
+            : ''
+        }
+      </div>
+    `;
+    this.onlineEl.classList.remove('hidden');
+    this.onlineEl.querySelector('[data-close]')?.addEventListener('click', () => this.onlineEl.classList.add('hidden'));
+    this.onlineEl.querySelector('[data-join-next]')?.addEventListener('click', () => {
+      if (!local) return;
+      const next = !local.wantsNextMatch;
+      this.cb.onToggleJoinNext?.(next);
+      this.onlineEl.classList.add('hidden');
+    });
+    this.onlineEl.querySelectorAll('[data-follow-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fid = (btn as HTMLElement).dataset.followId;
+        this.cb.onFollowPlayer?.(fid === 'FREE' ? null : (fid ?? null));
+        this.onlineEl.classList.add('hidden');
+      });
+    });
+    this.onlineEl.querySelectorAll('[data-viewer-in]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tid = (btn as HTMLElement).dataset.viewerIn;
+        if (tid) {
+          this.cb.onKickIn?.(tid);
+          this.onlineEl.classList.add('hidden');
+        }
+      });
+    });
+  }
+
   private openOnlineModal(): void {
     this.onlineEl.setAttribute('aria-label', 'Online rooms');
     this.onlineEl.innerHTML = `
@@ -434,7 +556,7 @@ export class MenusOverlay {
     });
   }
 
-  /** Side-docked Lobby Deck so players walk around the live Atrium on the left! */
+  /** Clean, minimal side-docked Lobby Deck so players walk around the live Atrium on the left! */
   renderLobby(
     prefs: SavedPrefs,
     players: Player[],
@@ -442,10 +564,11 @@ export class MenusOverlay {
     isHost: boolean,
     pingMs: number | null = null,
     lobbyMessages: Array<{ id: string; senderName: string; f4tId?: string; text: string; suitIndex: number }> = [],
-    free4talkMeId: string | null = null
+    free4talkMeId: string | null = null,
+    hostId: string | null = null
   ): void {
     if (this.lobbyInteracting) {
-      this.pendingLobbyArgs = [prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId];
+      this.pendingLobbyArgs = [prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId, hostId];
       return;
     }
     this.pendingLobbyArgs = null;
@@ -474,6 +597,34 @@ export class MenusOverlay {
     const tints: VisorTint[] = ['sky', 'gold', 'rose', 'mint', 'violet'];
     const badges: BadgeStyle[] = ['solid', 'outline', 'glow'];
 
+    const seatedByIndex = new Map<number, Player>();
+    const outPlayers: Player[] = [];
+    for (const p of players) {
+      if (p.inMatch === false) {
+        outPlayers.push(p);
+      } else if (typeof p.seatIndex === 'number' && p.seatIndex >= 0 && p.seatIndex < s.playerCount && !seatedByIndex.has(p.seatIndex)) {
+        seatedByIndex.set(p.seatIndex, p);
+      } else {
+        let placed = false;
+        for (let i = 0; i < s.playerCount; i++) {
+          if (!seatedByIndex.has(i)) {
+            seatedByIndex.set(i, p);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) outPlayers.push(p);
+      }
+    }
+    const inCount = seatedByIndex.size;
+    const outCount = outPlayers.length;
+    const localPlayer = players.find((p) => p.isLocal);
+
+    if (this.swapFromId && !players.some((p) => p.id === this.swapFromId && p.inMatch !== false)) {
+      this.swapFromId = null;
+    }
+    const swapPlayer = this.swapFromId ? players.find((p) => p.id === this.swapFromId) : null;
+
     const activePreset: 'kids' | 'classic' | 'expert' | 'custom' =
       s.playerCount === 6 && s.impostorCount === 1 && s.tasksPerPlayer === 3 && s.commonTasks === 0 && !s.enableMedic && !s.enableEngineer && !s.enableNoisemaker && !s.enableShapeshifter
         ? 'kids'
@@ -483,6 +634,7 @@ export class MenusOverlay {
             ? 'expert'
             : 'custom';
 
+    const presetLabel = activePreset === 'kids' ? 'EASY' : activePreset.toUpperCase();
     const presetDesc =
       activePreset === 'kids'
         ? 'Easy mode: 1 impostor, bright vision, extra time to vote.'
@@ -490,7 +642,7 @@ export class MenusOverlay {
           ? 'Balanced default: 1 impostor, visual tasks on, classic rules.'
           : activePreset === 'expert'
             ? 'Hard mode: 2 impostors, dim vision, anonymous votes, all special roles.'
-            : 'Custom rules active. Adjust anytime in the Rules tab.';
+            : 'Custom rules active. Adjust anytime below.';
 
     const specialRoleCount =
       (s.enableMedic ? 1 : 0) +
@@ -501,49 +653,135 @@ export class MenusOverlay {
     const lockedCls = isNetworked && !isHost ? 'is-disabled' : '';
     const lockedAttr = isNetworked && !isHost ? 'disabled' : '';
 
+    const seatsRowsHtml: string[] = [];
+    for (let seat = 0; seat < s.playerCount; seat++) {
+      const p = seatedByIndex.get(seat);
+      if (p) {
+        const isSwapSrc = this.swapFromId === p.id;
+        const isPlayerHost = hostId ? p.id === hostId : p.isLocal && isHost;
+        const canSwapTarget = Boolean(this.swapFromId && this.swapFromId !== p.id && isHost);
+        const canStartSwap = isHost && !this.swapFromId;
+        const canKickOut = isHost && !p.isLocal && !(hostId && p.id === hostId);
+        seatsRowsHtml.push(`
+          <div class="seat-row ${isSwapSrc ? 'is-swapping' : ''} ${canSwapTarget ? 'is-swap-target' : ''} ${p.isLocal ? 'is-you' : ''}" data-seat-row="${seat}">
+            <span class="seat-num">${seat + 1}</span>
+            <div class="seat-who">
+              ${suitPortraitSvg(p.suitIndex, 22, p.visorTint, p.hat)}
+              <span class="seat-name">${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '92px', height: '16px', color: '#f8fafc', fontSize: '12px' }) : esc(p.name)}</span>
+              ${p.isLocal ? `<em class="you-mini">YOU</em>` : ''}
+              ${isPlayerHost ? `<em class="host-mini">HOST</em>` : ''}
+              ${p.isBot ? `<em class="bot-mini">BOT</em>` : ''}
+            </div>
+            <div class="seat-actions">
+              ${
+                canSwapTarget
+                  ? `<button type="button" class="seat-btn is-swap-confirm" data-seat-put="${seat}">SWAP</button>`
+                  : isSwapSrc
+                    ? `<button type="button" class="seat-btn is-cancel" data-swap-cancel>CANCEL</button>`
+                    : `
+                      ${
+                        canStartSwap
+                          ? `<button type="button" class="seat-icon-btn" data-swap-start="${esc(p.id)}" title="Switch seat" aria-label="Switch seat for ${esc(p.name)}">${iconSvg('swap', 14)}</button>`
+                          : ''
+                      }
+                      ${
+                        canKickOut
+                          ? `<button type="button" class="seat-icon-btn is-out" data-kick-out="${esc(p.id)}" title="Kick out" aria-label="Kick ${esc(p.name)} out">${iconSvg('kickOut', 14)}</button>`
+                          : ''
+                      }
+                    `
+              }
+            </div>
+          </div>
+        `);
+      } else {
+        const canMoveHere = Boolean(
+          (isHost && this.swapFromId) || (!isHost && localPlayer && localPlayer.inMatch !== false)
+        );
+        seatsRowsHtml.push(`
+          <div class="seat-row is-empty ${this.swapFromId && isHost ? 'is-swap-target' : ''}" data-seat-row="${seat}">
+            <span class="seat-num is-empty">${seat + 1}</span>
+            <span class="seat-empty-lbl">${s.botBackfill !== false ? 'Open (bot fills)' : 'Open seat'}</span>
+            <div class="seat-actions">
+              ${
+                canMoveHere
+                  ? `<button type="button" class="seat-btn is-move" data-seat-put="${seat}">SIT</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        `);
+      }
+    }
+
+    const outRowsHtml =
+      outPlayers.length === 0
+        ? `<div class="out-empty">No players out.</div>`
+        : outPlayers
+            .map(
+              (p) => `
+          <div class="seat-row is-out-row">
+            <span class="seat-num is-out">OUT</span>
+            <div class="seat-who">
+              ${suitPortraitSvg(p.suitIndex, 22, p.visorTint, p.hat)}
+              <span class="seat-name">${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '92px', height: '16px', color: '#cbd5e1', fontSize: '12px' }) : esc(p.name)}</span>
+              ${p.isLocal ? `<em class="you-mini">YOU</em>` : ''}
+              ${p.isBot ? `<em class="bot-mini">BOT</em>` : ''}
+            </div>
+            <div class="seat-actions">
+              ${
+                isHost
+                  ? `<button type="button" class="seat-btn is-in" data-kick-in="${esc(p.id)}" ${inCount >= s.playerCount ? 'disabled title="No open seats"' : `aria-label="Kick ${esc(p.name)} in"`}>${iconSvg('kickIn', 13)}<span>IN</span></button>`
+                  : `<span class="viewer-tag">WATCH</span>`
+              }
+            </div>
+          </div>`
+            )
+            .join('');
+
     const matchTabHtml = `
-      <div class="dock-section">
+      <button type="button" class="rules-summary-bar" data-jump-rules>
+        <span><b>${presetLabel}</b> · ${s.playerCount} crew · ${s.impostorCount} imp · ${s.tasksPerPlayer} tasks${specialRoleCount > 0 ? ` · +${specialRoleCount} role${specialRoleCount === 1 ? '' : 's'}` : ''}</span>
+        <span class="rules-edit-link">RULES</span>
+      </button>
+
+      ${
+        swapPlayer
+          ? `<div class="swap-hint-bar">
+              <span>Move <b>${esc(swapPlayer.name)}</b> to another seat</span>
+              <button type="button" class="seat-btn is-cancel" data-swap-cancel>CANCEL</button>
+            </div>`
+          : ''
+      }
+
+      <div class="dock-section dock-section-tight">
         <div class="section-head">
-          <span class="field-lbl">DIFFICULTY</span>
-          ${activePreset === 'custom' ? `<span class="custom-pill">CUSTOM</span>` : ''}
+          <span class="field-lbl">IN MATCH</span>
+          <span class="roster-num">${inCount}/${s.playerCount}</span>
         </div>
-        <div class="preset-strip">
-          <button type="button" class="preset-btn ${activePreset === 'kids' ? 'is-active' : ''} ${lockedCls}" data-preset="kids" ${lockedAttr}>EASY</button>
-          <button type="button" class="preset-btn ${activePreset === 'classic' ? 'is-active' : ''} ${lockedCls}" data-preset="classic" ${lockedAttr}>CLASSIC</button>
-          <button type="button" class="preset-btn ${activePreset === 'expert' ? 'is-active' : ''} ${lockedCls}" data-preset="expert" ${lockedAttr}>EXPERT</button>
+        <div class="seat-list">
+          ${seatsRowsHtml.join('')}
         </div>
-        <div class="preset-desc">${presetDesc}</div>
-        <div class="quick-stats">
-          <div class="stat-pill"><span>CREW</span><strong>${s.playerCount}</strong></div>
-          <div class="stat-pill"><span>IMPS</span><strong>${s.impostorCount}</strong></div>
-          <div class="stat-pill"><span>TASKS</span><strong>${s.tasksPerPlayer}</strong></div>
-          <div class="stat-pill"><span>VOTE</span><strong>${s.votingTime}s</strong></div>
-        </div>
-        ${specialRoleCount > 0 ? `<div class="active-roles-note">${specialRoleCount} special role${specialRoleCount === 1 ? '' : 's'} enabled</div>` : ''}
       </div>
 
-      <div class="dock-section">
+      <div class="dock-section dock-section-tight">
         <div class="section-head">
-          <span class="field-lbl">CREW ROSTER</span>
-          <span class="roster-num">${players.length}/${s.playerCount}</span>
+          <span class="field-lbl">OUT · WATCHING</span>
+          <button type="button" class="out-view-btn" data-open-viewers>${outCount} VIEW</button>
         </div>
-        <div class="roster-compact">
-          ${players
-            .map(
-              (p) => `<span class="r-chip">${suitPortraitSvg(p.suitIndex, 22, p.visorTint, p.hat)}${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '76px', height: '16px', color: '#f8fafc', fontSize: '11px' }) : `<b>${esc(p.name)}</b>`}${p.isLocal ? `<em class="you-mini">YOU</em>` : ''}${!isF4T && roomCode && isHost && !p.isLocal ? `<button type="button" class="r-kick" data-kick="${esc(p.id)}" aria-label="Kick ${esc(p.name)}">${iconSvg('close', 11)}</button>` : ''}</span>`
-            )
-            .join('')}
+        <div class="seat-list">
+          ${outRowsHtml}
         </div>
       </div>
 
       ${
         isNetworked
-          ? `<div class="dock-section lobby-chat-sec">
-              <div class="field-lbl">LOBBY CHAT</div>
+          ? `<div class="dock-section dock-section-tight lobby-chat-sec">
+              <div class="field-lbl">CHAT</div>
               <div class="lobby-chat-list" data-lobby-chat-list>
                 ${
                   lobbyMessages.length === 0
-                    ? `<div class="lobby-chat-empty">Say hello to the crew...</div>`
+                    ? `<div class="lobby-chat-empty">Say hello...</div>`
                     : lobbyMessages
                         .slice(-16)
                         .map(
@@ -554,8 +792,8 @@ export class MenusOverlay {
                 }
               </div>
               <form class="lobby-chat-form" data-lobby-chat-form>
-                <input type="text" class="game-input lobby-chat-inp" data-lobby-chat-input maxlength="100" placeholder="Chat..." aria-label="Lobby chat message" value="${esc(prevDraft)}" />
-                <button type="submit" class="btn-icon-sq lobby-chat-send" aria-label="Send lobby message">${iconSvg('send', 15)}</button>
+                <input type="text" class="game-input lobby-chat-inp" data-lobby-chat-input maxlength="100" placeholder="Message..." aria-label="Lobby chat message" value="${esc(prevDraft)}" />
+                <button type="submit" class="btn-icon-sq lobby-chat-send" aria-label="Send lobby message">${iconSvg('send', 14)}</button>
               </form>
             </div>`
           : ''
@@ -564,13 +802,36 @@ export class MenusOverlay {
 
     const styleTabHtml = `
       <div class="dock-section">
+        <div class="suit-preview-row">
+          <div class="preview-box" data-preview>${suitPortraitSvg(prefs.suitIndex, 50, prefs.visorTint, prefs.hat)}</div>
+          <div class="preview-meta">
+            ${
+              isF4T && free4talkMeId
+                ? `<div class="field-lbl">YOUR PROFILE</div>
+                   <div class="f4t-me-badge">${profileIframeHtml('avatar', free4talkMeId, { width: '24px', height: '24px' })}${profileIframeHtml('name', free4talkMeId, { width: '120px', height: '20px', color: '#fde047', fontSize: '13px' })}</div>`
+                : `<label class="field-lbl" for="pilot-name">CALLSIGN</label>
+                   <input id="pilot-name" class="game-input" data-name maxlength="14" value="${esc(prevNameDraft)}" />`
+            }
+          </div>
+        </div>
+
+        <div class="suit-picker">
+          ${SUIT_PALETTES.map((sp, idx) => {
+            const taken = takenSuits.has(idx);
+            const animal = ['Crab', 'Shark', 'Frog', 'Duck', 'Bat', 'Axolotl', 'Fox', 'Piglet', 'Rabbit', 'Dino'][idx];
+            return `<button type="button" class="suit-btn ${idx === prefs.suitIndex ? 'is-active' : ''} ${taken ? 'is-taken' : ''}" data-suit="${idx}" style="--sc:${sp.body}" aria-label="${sp.name} ${animal}${taken ? ' (taken)' : ''}" title="${sp.name} ${animal}${taken ? ' (taken)' : ''}" ${taken ? 'disabled' : ''}>
+                ${suitPortraitSvg(idx, 36, prefs.visorTint, prefs.hat)}
+              </button>`;
+          }).join('')}
+        </div>
+
         <div class="cosmetic-group">
-          <div class="field-lbl">VISOR TINT</div>
+          <div class="field-lbl">SCARF COLOR</div>
           <div class="mini-swatches">
             ${tints
               .map(
                 (vt) =>
-                  `<button type="button" class="visor-dot ${prefs.visorTint === vt ? 'is-active' : ''}" data-visor="${vt}" style="background:${VISOR_TINTS[vt].mid}" aria-label="${VISOR_TINTS[vt].label} visor" title="${VISOR_TINTS[vt].label}"></button>`
+                  `<button type="button" class="visor-dot ${prefs.visorTint === vt ? 'is-active' : ''}" data-visor="${vt}" style="background:${VISOR_TINTS[vt].mid}" aria-label="${VISOR_TINTS[vt].label} scarf" title="${VISOR_TINTS[vt].label}"></button>`
               )
               .join('')}
           </div>
@@ -611,6 +872,19 @@ export class MenusOverlay {
     `;
 
     const rulesTabHtml = `
+      <div class="dock-section dock-section-tight">
+        <div class="section-head">
+          <span class="field-lbl">DIFFICULTY</span>
+          ${activePreset === 'custom' ? `<span class="custom-pill">CUSTOM</span>` : ''}
+        </div>
+        <div class="preset-strip">
+          <button type="button" class="preset-btn ${activePreset === 'kids' ? 'is-active' : ''} ${lockedCls}" data-preset="kids" ${lockedAttr}>EASY</button>
+          <button type="button" class="preset-btn ${activePreset === 'classic' ? 'is-active' : ''} ${lockedCls}" data-preset="classic" ${lockedAttr}>CLASSIC</button>
+          <button type="button" class="preset-btn ${activePreset === 'expert' ? 'is-active' : ''} ${lockedCls}" data-preset="expert" ${lockedAttr}>EXPERT</button>
+        </div>
+        <div class="preset-desc">${presetDesc}</div>
+      </div>
+
       <div class="dock-section">
         <div class="rules-group-title">MATCH SETUP</div>
         <div class="settings-grid ${isNetworked && !isHost ? 'is-locked' : ''}">
@@ -674,46 +948,33 @@ export class MenusOverlay {
       <div class="lobby-walk-hint">Walk around with WASD / Arrows</div>
       <aside class="lobby-dock">
         <div class="dock-top">
-          <button type="button" class="btn-icon-sq" data-back aria-label="Back to menu">${iconSvg('back', 18)}</button>
+          <button type="button" class="btn-icon-sq dock-icon-sm" data-back aria-label="Back to menu">${iconSvg('back', 16)}</button>
           <div class="dock-heading">
             <div class="dock-title-row">
               <span class="dock-title">${isF4T ? 'FREE4TALK' : roomCode ? `ROOM ${esc(roomCode)}` : 'LOBBY'}</span>
               ${!isF4T && roomCode ? `<button type="button" class="copy-code-btn" data-copy-code="${esc(roomCode)}">COPY</button>` : ''}
             </div>
-            <span class="dock-count">${players.length}/${s.playerCount} CREW${isNetworked ? ` <b class="online-role-pill">${isHost ? 'HOST' : 'GUEST'}</b>${!isF4T && pingMs !== null ? ` <b class="online-ping-pill">${pingMs}ms</b>` : ''}` : ''}</span>
+            <span class="dock-count">${inCount}/${s.playerCount} IN${outCount > 0 ? ` · ${outCount} OUT` : ''}${isNetworked ? ` <b class="online-role-pill">${isHost ? 'HOST' : 'GUEST'}</b>${!isF4T && pingMs !== null ? ` <b class="online-ping-pill">${pingMs}ms</b>` : ''}` : ''}</span>
           </div>
           <div class="dock-top-actions">
-            <button type="button" class="btn-icon-sq" data-lobby-howto aria-label="How to play" title="How to play">${iconSvg('help', 18)}</button>
-            <button type="button" class="btn-icon-sq" data-settings aria-label="Settings" title="Settings">${iconSvg('settings', 18)}</button>
+            <button type="button" class="btn-icon-sq dock-icon-sm dock-eye-btn" data-open-viewers aria-label="Watching (${outCount})" title="Who is watching">${iconSvg('eye', 16)}${outCount > 0 ? `<em class="mini-badge">${outCount}</em>` : ''}</button>
+            <button type="button" class="btn-icon-sq dock-icon-sm" data-lobby-howto aria-label="How to play" title="How to play">${iconSvg('help', 16)}</button>
+            <button type="button" class="btn-icon-sq dock-icon-sm" data-settings aria-label="Settings" title="Settings">${iconSvg('settings', 16)}</button>
           </div>
         </div>
 
-        <div class="dock-identity">
-          <div class="suit-preview-row">
-            <div class="preview-box" data-preview>${suitPortraitSvg(prefs.suitIndex, 50, prefs.visorTint, prefs.hat)}</div>
-            <div class="preview-meta">
-              ${
-                isF4T && free4talkMeId
-                  ? `<div class="field-lbl">YOUR PROFILE</div>
-                     <div class="f4t-me-badge">${profileIframeHtml('avatar', free4talkMeId, { width: '24px', height: '24px' })}${profileIframeHtml('name', free4talkMeId, { width: '120px', height: '20px', color: '#fde047', fontSize: '13px' })}</div>`
-                  : `<label class="field-lbl" for="pilot-name">CALLSIGN</label>
-                     <input id="pilot-name" class="game-input" data-name maxlength="14" value="${esc(prevNameDraft)}" />`
-              }
-            </div>
-          </div>
-
-          <div class="suit-picker">
-            ${SUIT_PALETTES.map((sp, idx) => {
-              const taken = takenSuits.has(idx);
-              return `<button type="button" class="suit-btn ${idx === prefs.suitIndex ? 'is-active' : ''} ${taken ? 'is-taken' : ''}" data-suit="${idx}" style="--sc:${sp.body}" aria-label="${sp.name} suit${taken ? ' (taken)' : ''}" title="${taken ? 'Taken' : sp.name}" ${taken ? 'disabled' : ''}>
-                  ${suitPortraitSvg(idx, 28, prefs.visorTint, prefs.hat)}
-                </button>`;
-            }).join('')}
-          </div>
-        </div>
+        ${
+          this.lobbyTab !== 'style'
+            ? `<button type="button" class="dock-self-bar" data-jump-style>
+                ${suitPortraitSvg(prefs.suitIndex, 24, prefs.visorTint, prefs.hat)}
+                <span class="dock-self-name">${isF4T && free4talkMeId ? profileIframeHtml('name', free4talkMeId, { width: '120px', height: '16px', color: '#f8fafc', fontSize: '12px' }) : esc(prefs.playerName)}</span>
+                <span class="dock-self-edit">STYLE</span>
+              </button>`
+            : ''
+        }
 
         <div class="dock-tabs dock-tabs-3" role="tablist" aria-label="Lobby sections">
-          <button type="button" class="dock-tab ${this.lobbyTab === 'match' ? 'is-active' : ''}" data-ltab="match" role="tab" aria-selected="${this.lobbyTab === 'match'}">MATCH</button>
+          <button type="button" class="dock-tab ${this.lobbyTab === 'match' ? 'is-active' : ''}" data-ltab="match" role="tab" aria-selected="${this.lobbyTab === 'match'}">SEATS</button>
           <button type="button" class="dock-tab ${this.lobbyTab === 'style' ? 'is-active' : ''}" data-ltab="style" role="tab" aria-selected="${this.lobbyTab === 'style'}">STYLE</button>
           <button type="button" class="dock-tab ${this.lobbyTab === 'rules' ? 'is-active' : ''}" data-ltab="rules" role="tab" aria-selected="${this.lobbyTab === 'rules'}">RULES</button>
         </div>
@@ -725,9 +986,13 @@ export class MenusOverlay {
         <div class="dock-footer">
           ${
             isHost
-              ? `<button type="button" class="btn-chunky btn-play start-btn" data-start>${iconSvg('play', 20)}<span>START MATCH</span></button>`
+              ? (() => {
+                  const canStart = s.botBackfill !== false || inCount >= 3;
+                  return `<button type="button" class="btn-chunky btn-play start-btn" data-start ${canStart ? '' : 'disabled title="Need at least 3 seated players"'}>${iconSvg('play', 18)}<span>${canStart ? 'START MATCH' : 'NEED 3+ PLAYERS'}</span></button>`;
+                })()
               : `<div class="waiting-host">Waiting for host to start...</div>`
           }
+          <div class="dock-credit">Built by <strong>kidnapper</strong></div>
         </div>
       </aside>
     `;
@@ -736,14 +1001,62 @@ export class MenusOverlay {
     this.lobbyEl.querySelector('[data-lobby-howto]')?.addEventListener('click', () => this.openHowToModal());
     this.lobbyEl.querySelector('[data-settings]')?.addEventListener('click', () => this.openSettings(prefs, false, isHost));
     this.lobbyEl.querySelector('[data-start]')?.addEventListener('click', () => this.cb.onStartMatch());
+    this.lobbyEl.querySelectorAll('[data-open-viewers]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (this.cb.onOpenViewers) this.cb.onOpenViewers();
+        else this.openViewersModal(players, isHost, true);
+      });
+    });
+    this.lobbyEl.querySelector('[data-jump-rules]')?.addEventListener('click', () => {
+      this.lobbyTab = 'rules';
+      this.renderLobby(prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId, hostId);
+    });
+    this.lobbyEl.querySelector('[data-jump-style]')?.addEventListener('click', () => {
+      this.lobbyTab = 'style';
+      this.renderLobby(prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId, hostId);
+    });
     this.lobbyEl.querySelector('[data-copy-code]')?.addEventListener('click', (e) => {
       const code = (e.currentTarget as HTMLElement).dataset.copyCode;
       if (code) this.cb.onCopyRoomCode?.(code);
     });
-    this.lobbyEl.querySelectorAll('[data-kick]').forEach((b) => {
+    this.lobbyEl.querySelectorAll('[data-kick-out]').forEach((b) => {
       b.addEventListener('click', () => {
-        const tid = (b as HTMLElement).dataset.kick;
-        if (tid) this.cb.onKickPlayer?.(tid);
+        const tid = (b as HTMLElement).dataset.kickOut;
+        if (tid) {
+          this.swapFromId = null;
+          this.cb.onKickOut?.(tid);
+        }
+      });
+    });
+    this.lobbyEl.querySelectorAll('[data-kick-in]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const tid = (b as HTMLElement).dataset.kickIn;
+        if (tid) this.cb.onKickIn?.(tid);
+      });
+    });
+    this.lobbyEl.querySelectorAll('[data-swap-start]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const pid = (b as HTMLElement).dataset.swapStart;
+        if (pid) {
+          this.swapFromId = pid;
+          this.renderLobby(prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId, hostId);
+        }
+      });
+    });
+    this.lobbyEl.querySelectorAll('[data-swap-cancel]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.swapFromId = null;
+        this.renderLobby(prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId, hostId);
+      });
+    });
+    this.lobbyEl.querySelectorAll('[data-seat-put]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const toSeat = Number((b as HTMLElement).dataset.seatPut);
+        const fromId = this.swapFromId ?? localPlayer?.id;
+        this.swapFromId = null;
+        if (fromId && Number.isInteger(toSeat)) {
+          this.cb.onSwitchSeat?.(fromId, toSeat);
+        }
       });
     });
 
@@ -768,6 +1081,9 @@ export class MenusOverlay {
       const sEnd = prevChatSelEnd ?? sStart;
       lInp.setSelectionRange(sStart, sEnd);
     }
+    lInp?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+    });
     lForm?.addEventListener('submit', (e) => {
       e.preventDefault();
       if (!lInp) return;
@@ -882,7 +1198,8 @@ export class MenusOverlay {
     this.lobbyEl.querySelectorAll('[data-ltab]').forEach((b) => {
       b.addEventListener('click', () => {
         this.lobbyTab = (b as HTMLElement).dataset.ltab as 'match' | 'style' | 'rules';
-        this.renderLobby(prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId);
+        this.swapFromId = null;
+        this.renderLobby(prefs, players, roomCode, isHost, pingMs, lobbyMessages, free4talkMeId, hostId);
         const scroller = this.lobbyEl.querySelector('.dock-scroll');
         if (scroller) scroller.scrollTop = 0;
       });
@@ -939,7 +1256,7 @@ export class MenusOverlay {
     });
   }
 
-  showRoleReveal(role: Role, subRole: SubRole, allies: Player[], suitIndex: number, visorTint: VisorTint = 'sky'): void {
+  showRoleReveal(role: Role, subRole: SubRole, allies: Player[], suitIndex: number, visorTint: VisorTint = 'sky', hat: HatId = 'auto'): void {
     const isImp = role === 'IMPOSTOR';
     const subTag =
       subRole === 'MEDIC'
@@ -974,20 +1291,21 @@ export class MenusOverlay {
       <div class="reveal-card ${isImp ? 'is-imp' : 'is-crew'}">
         <div class="reveal-kicker">${isImp ? 'SECRET ASSIGNMENT' : 'STATION CREW'}</div>
         <h2 class="reveal-title">${isImp ? 'IMPOSTOR' : `CREWMATE${subTag}`}</h2>
-        <div class="reveal-avatar">${suitPortraitSvg(suitIndex, 88, visorTint)}</div>
+        <div class="reveal-avatar">${suitPortraitSvg(suitIndex, 88, visorTint, hat)}</div>
         <p class="reveal-sub">${isImp && allies.length > 0 ? desc : esc(desc)}</p>
       </div>
     `;
     this.bannerEl.classList.remove('hidden');
   }
 
-  showMeetingBanner(reason: 'emergency' | 'body', suitIndex: number, name: string, visorTint: VisorTint = 'sky'): void {
+  showMeetingBanner(reason: 'emergency' | 'body', suitIndex: number, name: string, visorTint: VisorTint = 'sky', hat: HatId = 'auto'): void {
+    this.hideKillCutIn();
     this.bannerEl.innerHTML = `
       <div class="slam-banner ${reason === 'body' ? 'is-body' : 'is-call'}">
         <div class="spotlight-sweep"></div>
         <div class="slam-kicker">${reason === 'body' ? 'REPORT RECEIVED' : 'ALERT SOUNDED'}</div>
         <div class="slam-title">${reason === 'body' ? 'BODY REPORTED' : 'EMERGENCY MEETING'}</div>
-        <div class="slam-avatar">${suitPortraitSvg(suitIndex, 80, visorTint)}</div>
+        <div class="slam-avatar">${suitPortraitSvg(suitIndex, 80, visorTint, hat)}</div>
         <div class="slam-name">${esc(name)}</div>
       </div>
     `;
@@ -1034,10 +1352,19 @@ export class MenusOverlay {
     }
   }
 
-  showResults(res: MatchResult, players: Player[], localRole: Role, isHost = true, autoResetSec = 20): void {
+  showResults(
+    res: MatchResult,
+    players: Player[],
+    localRole: Role,
+    isHost = true,
+    autoResetSec = 20,
+    isSpectator = false
+  ): void {
+    this.hideKillCutIn();
     this.clearResultsTimer();
-    const won = res.winner === localRole;
-    const imps = players.filter((p) => res.impostorIds.includes(p.id));
+    const matchPlayers = players.filter((p) => p.inMatch !== false);
+    const won = !isSpectator && res.winner === localRole;
+    const imps = matchPlayers.filter((p) => res.impostorIds.includes(p.id));
     const reasonText: Record<MatchResult['reason'], string> = {
       CREW_TASKS: 'All station tasks completed.',
       CREW_VOTE: 'All Impostors discovered.',
@@ -1046,9 +1373,9 @@ export class MenusOverlay {
     };
 
     this.bannerEl.innerHTML = `
-      <div class="results-card ${won ? 'is-win' : 'is-loss'}">
+      <div class="results-card ${isSpectator ? '' : won ? 'is-win' : 'is-loss'}">
         <div class="reveal-kicker">${res.winner === 'CREW' ? 'CREW VICTORY' : 'IMPOSTOR VICTORY'}</div>
-        <h2 class="reveal-title">${won ? 'YOU WIN' : 'DEFEAT'}</h2>
+        <h2 class="reveal-title">${isSpectator ? 'MATCH OVER' : won ? 'YOU WIN' : 'DEFEAT'}</h2>
         <p class="reveal-sub">${reasonText[res.reason]}</p>
 
         <div class="results-imps">
@@ -1061,7 +1388,7 @@ export class MenusOverlay {
         </div>
 
         <div class="results-scoreboard">
-          ${players
+          ${matchPlayers
             .map((p) => {
               const isImp = res.impostorIds.includes(p.id);
               const sub = p.subRole && p.subRole !== 'STANDARD' ? ` / ${esc(p.subRole)}` : '';
@@ -1120,7 +1447,17 @@ export class MenusOverlay {
 
   hideBanner(): void {
     this.clearResultsTimer();
+    this.hideKillCutIn();
     this.bannerEl.classList.add('hidden');
+  }
+
+  hideKillCutIn(): void {
+    if (this.cutInTimer !== null) {
+      window.clearTimeout(this.cutInTimer);
+      this.cutInTimer = null;
+    }
+    this.cutInEl.classList.add('hidden');
+    this.cutInEl.innerHTML = '';
   }
 
   get isSettingsOpen(): boolean {
@@ -1162,6 +1499,7 @@ export class MenusOverlay {
               : `<button type="button" class="btn-chunky btn-alert" data-leave>MAIN MENU</button>`
           }
         </div>
+        <div class="dock-credit">Built by <strong>kidnapper</strong></div>
       </div>
     `;
     this.settingsEl.classList.remove('hidden');
@@ -1258,6 +1596,7 @@ export class MenusOverlay {
     if (mode !== 'LOBBY') {
       this.lobbyInteracting = false;
       this.pendingLobbyArgs = null;
+      this.swapFromId = null;
       if (this.flushTimer !== null) {
         window.clearTimeout(this.flushTimer);
         this.flushTimer = null;
@@ -1265,10 +1604,44 @@ export class MenusOverlay {
     }
   }
 
+  showKillCutIn(
+    victim: Player,
+    killer?: { name: string; f4tId?: string; suitIndex: number; visorTint?: VisorTint; hat?: HatId }
+  ): void {
+    this.hideKillCutIn();
+    const kSuit = killer ? suitPortraitSvg(killer.suitIndex, 64, killer.visorTint, killer.hat) : '';
+    const vSuit = suitPortraitSvg(victim.suitIndex, 60, victim.visorTint, victim.hat);
+    const kLabel = killer
+      ? killer.f4tId
+        ? profileIframeHtml('name', killer.f4tId, { width: '110px', height: '18px', color: '#fde047', fontSize: '13px', fontWeight: '900', textAlign: 'center' })
+        : `<span>${esc(killer.name)}</span>`
+      : '';
+    this.cutInEl.innerHTML = `
+      <div class="kill-cutin-panel">
+        <div class="kill-cutin-vs">
+          ${kSuit ? `<div>${kSuit}</div><div class="kill-cutin-slash"></div>` : ''}
+          <div>${vSuit}</div>
+        </div>
+        <h2 class="kill-cutin-title">ELIMINATED</h2>
+        ${kLabel ? `<div class="kill-cutin-sub">BY ${kLabel} · NOW A GHOST</div>` : `<div class="kill-cutin-sub">NOW A GHOST - FINISH YOUR TASKS</div>`}
+      </div>
+    `;
+    this.cutInEl.classList.remove('hidden');
+    // Restart animation cleanly if triggered twice
+    void this.cutInEl.offsetWidth;
+    this.cutInTimer = window.setTimeout(() => {
+      this.hideKillCutIn();
+    }, 1350);
+  }
+
   destroy(): void {
     this.clearEjectTimer();
     this.clearResultsTimer();
     this.clearDisarmTimers();
+    if (this.cutInTimer !== null) {
+      window.clearTimeout(this.cutInTimer);
+      this.cutInTimer = null;
+    }
     if (this.flushTimer !== null) {
       window.clearTimeout(this.flushTimer);
       this.flushTimer = null;
@@ -1281,6 +1654,7 @@ export class MenusOverlay {
     this.bannerEl.remove();
     this.ejectEl.remove();
     this.settingsEl.remove();
+    this.cutInEl.remove();
   }
 }
 

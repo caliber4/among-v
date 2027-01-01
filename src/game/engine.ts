@@ -36,6 +36,7 @@ import {
   WORLD_W,
   getRoomAt,
   getStationById,
+  doorOverlapDepth,
   getVentById,
   isPointWalkable,
 } from './mapData';
@@ -63,6 +64,7 @@ const BOT_NAMES = [
 ];
 
 const BASE_SPEED = 240;
+const INITIAL_KILL_COOLDOWN = 10;
 const ENGINEER_VENT_COOLDOWN = 18;
 const ENGINEER_MAX_VENT_SEC = 12;
 const SHAPESHIFT_DURATION = 12;
@@ -80,7 +82,7 @@ export interface EngineCallbacks {
   onDoorsSealed?: () => void;
   onSabotageFixed?: (id: 'lights' | 'reactor' | 'comms') => void;
   onVoteCast?: (voterId: string, targetId: string) => void;
-  onVent?: (player: Player, toVentId: string) => void;
+  onVent?: (player: Player, toVentId: string, visible: boolean) => void;
   onStep?: (player: Player) => void;
   onVisualTask?: (player: Player) => void;
   onWin?: (result: MatchResult) => void;
@@ -98,6 +100,8 @@ export class GameEngine {
   noiseAlert: NoiseAlert | null = null;
   camWatchingCount = 0;
   meetingTaskRatio = 0; // Cached for Task Bar Updates: 'meetings'
+  private netTasksDoneOverride: number | null = null;
+  private netTasksTotalOverride: number | null = null;
   ventAnims = new Map<string, number>(); // ventId -> open progress timer (seconds)
   settings: GameSettings;
   sabotage: ActiveSabotage | null = null;
@@ -149,11 +153,26 @@ export class GameEngine {
     return this.getTaskProgress().ratio;
   }
 
+  setNetTaskProgress(done: number | null, total: number | null): void {
+    if (done === null || total === null || !Number.isFinite(done) || !Number.isFinite(total)) {
+      this.netTasksDoneOverride = null;
+      this.netTasksTotalOverride = null;
+      return;
+    }
+    this.netTasksDoneOverride = Math.max(0, Math.round(done));
+    this.netTasksTotalOverride = Math.max(0, Math.round(total));
+  }
+
   getTaskProgress(): { done: number; total: number; ratio: number } {
+    if (this.netTasksDoneOverride !== null && this.netTasksTotalOverride !== null) {
+      const done = this.netTasksDoneOverride;
+      const total = this.netTasksTotalOverride;
+      return { done, total, ratio: total > 0 ? Math.min(1, done / total) : 0 };
+    }
     let done = 0;
     let total = 0;
     for (const p of this.players) {
-      if (p.role !== 'CREW') continue;
+      if (p.inMatch === false || p.role !== 'CREW') continue;
       for (const t of p.tasks) {
         total++;
         if (t.completed) done++;
@@ -178,6 +197,8 @@ export class GameEngine {
     this.noiseAlert = null;
     this.camWatchingCount = 0;
     this.meetingTaskRatio = 0;
+    this.netTasksDoneOverride = null;
+    this.netTasksTotalOverride = null;
     this.sabotage = null;
     this.sabotageCooldown = 0;
     this.doorCooldown = 0;
@@ -210,6 +231,8 @@ export class GameEngine {
       isBot: false,
       isLocal: true,
       connected: true,
+      inMatch: true,
+      seatIndex: 0,
       x: SPAWN_POINTS[0].x,
       y: SPAWN_POINTS[0].y,
       vx: 0,
@@ -266,6 +289,8 @@ export class GameEngine {
         isBot: true,
         isLocal: false,
         connected: true,
+        inMatch: true,
+        seatIndex: i,
         x: sp.x,
         y: sp.y,
         vx: 0,
@@ -300,8 +325,149 @@ export class GameEngine {
     }
   }
 
+  getFirstFreeSeat(): number {
+    const maxSeats = Math.max(4, Math.min(10, Math.round(this.settings.playerCount)));
+    const used = new Set<number>();
+    for (const p of this.players) {
+      if (p.inMatch !== false && typeof p.seatIndex === 'number' && p.seatIndex >= 0 && p.seatIndex < maxSeats) {
+        used.add(p.seatIndex);
+      }
+    }
+    for (let i = 0; i < maxSeats; i++) {
+      if (!used.has(i)) return i;
+    }
+    return -1;
+  }
+
+  ensureSeats(): void {
+    const maxSeats = Math.max(4, Math.min(10, Math.round(this.settings.playerCount)));
+    const used = new Set<number>();
+    const overflow: Player[] = [];
+    for (const p of this.players) {
+      if (p.inMatch === false) {
+        p.seatIndex = -1;
+        continue;
+      }
+      if (typeof p.seatIndex === 'number' && p.seatIndex >= 0 && p.seatIndex < maxSeats && !used.has(p.seatIndex)) {
+        used.add(p.seatIndex);
+      } else {
+        overflow.push(p);
+      }
+    }
+    for (const p of overflow) {
+      let assigned = -1;
+      for (let i = 0; i < maxSeats; i++) {
+        if (!used.has(i)) {
+          assigned = i;
+          break;
+        }
+      }
+      if (assigned >= 0) {
+        p.seatIndex = assigned;
+        used.add(assigned);
+      } else {
+        p.inMatch = false;
+        p.seatIndex = -1;
+      }
+    }
+  }
+
+  kickOutPlayer(targetId: string): boolean {
+    const p = this.players.find((pl) => pl.id === targetId);
+    if (!p || p.inMatch === false) return false;
+    p.inMatch = false;
+    p.seatIndex = -1;
+    p.vx = 0;
+    p.vy = 0;
+    return true;
+  }
+
+  kickInPlayer(targetId: string): boolean {
+    const p = this.players.find((pl) => pl.id === targetId);
+    if (!p || p.inMatch !== false) return false;
+    const seat = this.getFirstFreeSeat();
+    if (seat < 0) return false;
+    p.inMatch = true;
+    p.wantsNextMatch = false;
+    p.seatIndex = seat;
+    const sp = SPAWN_POINTS[seat % SPAWN_POINTS.length];
+    p.x = sp.x;
+    p.y = sp.y;
+    p.vx = 0;
+    p.vy = 0;
+    p.facingX = sp.x <= EMERGENCY_POS.x ? 1 : -1;
+    return true;
+  }
+
+  setJoinNext(playerId: string, queued: boolean): boolean {
+    const p = this.players.find((pl) => pl.id === playerId);
+    if (!p || p.inMatch !== false) return false;
+    p.wantsNextMatch = Boolean(queued);
+    return true;
+  }
+
+  seatQueuedSpectators(): number {
+    let seated = 0;
+    for (const p of this.players) {
+      if (p.inMatch !== false || !p.wantsNextMatch) continue;
+      let seat = this.getFirstFreeSeat();
+      if (seat < 0) {
+        const bot = this.players.find((b) => b.isBot && b.inMatch !== false && typeof b.seatIndex === 'number' && b.seatIndex >= 0);
+        if (!bot) break;
+        seat = bot.seatIndex!;
+        bot.inMatch = false;
+        bot.seatIndex = -1;
+      }
+      p.inMatch = true;
+      p.wantsNextMatch = false;
+      p.seatIndex = seat;
+      const sp = SPAWN_POINTS[seat % SPAWN_POINTS.length];
+      p.x = sp.x;
+      p.y = sp.y;
+      p.vx = 0;
+      p.vy = 0;
+      p.facingX = sp.x <= EMERGENCY_POS.x ? 1 : -1;
+      seated++;
+    }
+    return seated;
+  }
+
+  switchSeat(fromId: string, toSeat: number): boolean {
+    const maxSeats = Math.max(4, Math.min(10, Math.round(this.settings.playerCount)));
+    if (!Number.isInteger(toSeat) || toSeat < 0 || toSeat >= maxSeats) return false;
+    const mover = this.players.find((pl) => pl.id === fromId);
+    if (!mover) return false;
+    const occupant = this.players.find((pl) => pl.id !== fromId && pl.inMatch !== false && pl.seatIndex === toSeat);
+    const prevSeat = mover.inMatch !== false && typeof mover.seatIndex === 'number' ? mover.seatIndex : -1;
+
+    if (occupant) {
+      if (prevSeat >= 0) {
+        occupant.seatIndex = prevSeat;
+        const osp = SPAWN_POINTS[prevSeat % SPAWN_POINTS.length];
+        occupant.x = osp.x;
+        occupant.y = osp.y;
+        occupant.facingX = osp.x <= EMERGENCY_POS.x ? 1 : -1;
+      } else {
+        occupant.inMatch = false;
+        occupant.seatIndex = -1;
+      }
+    }
+
+    mover.inMatch = true;
+    mover.seatIndex = toSeat;
+    const msp = SPAWN_POINTS[toSeat % SPAWN_POINTS.length];
+    mover.x = msp.x;
+    mover.y = msp.y;
+    mover.vx = 0;
+    mover.vy = 0;
+    mover.facingX = msp.x <= EMERGENCY_POS.x ? 1 : -1;
+    return true;
+  }
+
   startMatch(): void {
-    const count = this.players.length;
+    this.ensureSeats();
+    const activePlayers = this.players.filter((p) => p.inMatch !== false);
+    const count = activePlayers.length;
     const maxImp = Math.max(1, Math.min(3, Math.floor((count - 1) / 2)));
     const impCount = Math.min(maxImp, Math.max(1, this.settings.impostorCount));
 
@@ -309,6 +475,8 @@ export class GameEngine {
     this.noiseAlert = null;
     this.camWatchingCount = 0;
     this.meetingTaskRatio = 0;
+    this.netTasksDoneOverride = null;
+    this.netTasksTotalOverride = null;
     this.sabotage = null;
     this.sabotageCooldown = 12;
     this.doorCooldown = 8;
@@ -325,7 +493,7 @@ export class GameEngine {
     this.matchStartTime = performance.now();
     this.effects.clear();
 
-    const order = this.players.map((_, i) => i);
+    const order = activePlayers.map((_, i) => i);
     for (let i = order.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [order[i], order[j]] = [order[j], order[i]];
@@ -350,8 +518,30 @@ export class GameEngine {
     const noiseIdx = this.settings.enableNoisemaker && crewOrder[crewCursor] !== undefined ? crewOrder[crewCursor++] : -1;
     const shifterIdx = this.settings.enableShapeshifter && impOrder[0] !== undefined ? impOrder[0] : -1;
 
-    this.players.forEach((p, idx) => {
-      const sp = SPAWN_POINTS[idx % SPAWN_POINTS.length];
+    // Mark spectators inactive so they can watch cleanly without affecting roles or win checks
+    for (const p of this.players) {
+      if (p.inMatch === false) {
+        p.role = 'CREW';
+        p.subRole = 'STANDARD';
+        p.alive = false;
+        p.ejected = true;
+        p.inVentId = null;
+        p.ventStayTimer = 0;
+        p.disguisePlayerId = null;
+        p.disguiseLook = null;
+        p.emergenciesLeft = 0;
+        p.medicScanUsed = false;
+        p.tasks = [];
+        p.x = EMERGENCY_POS.x;
+        p.y = EMERGENCY_POS.y;
+        p.vx = 0;
+        p.vy = 0;
+      }
+    }
+
+    activePlayers.forEach((p, idx) => {
+      const seat = typeof p.seatIndex === 'number' && p.seatIndex >= 0 ? p.seatIndex : idx;
+      const sp = SPAWN_POINTS[seat % SPAWN_POINTS.length];
       p.role = impIndices.has(idx) ? 'IMPOSTOR' : 'CREW';
       let subRole: SubRole = 'STANDARD';
       if (idx === medicIdx) subRole = 'MEDIC';
@@ -369,7 +559,7 @@ export class GameEngine {
       p.ejected = false;
       p.inVentId = null;
       p.ventStayTimer = 0;
-      p.eliminateCooldown = Math.max(8, this.settings.eliminateCooldown * 0.65);
+      p.eliminateCooldown = INITIAL_KILL_COOLDOWN;
       p.ventCooldown = 0;
       p.morphCooldown = 12;
       p.morphTimer = 0;
@@ -419,7 +609,15 @@ export class GameEngine {
 
   resetPlayersToTable(): void {
     this.players.forEach((p, idx) => {
-      const sp = SPAWN_POINTS[idx % SPAWN_POINTS.length];
+      if (p.inMatch === false) {
+        p.alive = false;
+        p.ejected = true;
+        p.vx = 0;
+        p.vy = 0;
+        return;
+      }
+      const seat = typeof p.seatIndex === 'number' && p.seatIndex >= 0 ? p.seatIndex : idx;
+      const sp = SPAWN_POINTS[seat % SPAWN_POINTS.length];
       p.x = sp.x;
       p.y = sp.y;
       p.vx = 0;
@@ -430,7 +628,7 @@ export class GameEngine {
       p.morphCooldown = Math.max(p.morphCooldown, 12);
       p.disguisePlayerId = null;
       p.disguiseLook = null;
-      p.eliminateCooldown = Math.max(8, this.settings.eliminateCooldown);
+      p.eliminateCooldown = 10;
       p.ventCooldown = Math.min(p.ventCooldown, 6);
       p.facingX = sp.x <= EMERGENCY_POS.x ? 1 : -1;
       p.facingY = 0;
@@ -511,22 +709,33 @@ export class GameEngine {
       return;
     }
 
-    // Axis-separated slide collision against walls, props, and sealed doors
-    if (isPointWalkable(targetX, player.y, PLAYER_RADIUS, this.doors)) {
+    // Axis-separated slide collision against walls, props, and sealed doors.
+    // If a door seals while the player stands inside it, allow strictly escaping toward clear floor.
+    const tryStep = (nx: number, ny: number): boolean => {
+      if (isPointWalkable(nx, ny, PLAYER_RADIUS, this.doors)) return true;
+      const curDepth = doorOverlapDepth(player.x, player.y, PLAYER_RADIUS, this.doors);
+      if (curDepth > 0 && isPointWalkable(nx, ny, PLAYER_RADIUS)) {
+        const nextDepth = doorOverlapDepth(nx, ny, PLAYER_RADIUS, this.doors);
+        if (nextDepth < curDepth) return true;
+      }
+      return false;
+    };
+
+    if (tryStep(targetX, player.y)) {
       player.x = targetX;
     } else {
       const nudgeX = player.x + player.vx * dt * 0.4;
-      if (isPointWalkable(nudgeX, player.y, PLAYER_RADIUS, this.doors)) player.x = nudgeX;
+      if (tryStep(nudgeX, player.y)) player.x = nudgeX;
     }
-    if (isPointWalkable(player.x, targetY, PLAYER_RADIUS, this.doors)) {
+    if (tryStep(player.x, targetY)) {
       player.y = targetY;
     } else {
       const nudgeY = player.y + player.vy * dt * 0.4;
-      if (isPointWalkable(player.x, nudgeY, PLAYER_RADIUS, this.doors)) player.y = nudgeY;
+      if (tryStep(player.x, nudgeY)) player.y = nudgeY;
     }
   }
 
-  tickPlaying(dt: number): MatchResult | null {
+  tickPlaying(dt: number, localInConsole = false): MatchResult | null {
     if (this.result) return this.result;
 
     const now = performance.now();
@@ -585,8 +794,9 @@ export class GameEngine {
 
     for (const p of this.players) {
       p.breathPhase += dt * 2.6;
-      // CLASSIC RULE: Impostor kill/tag cooldown PAUSES while inside a vent!
-      if (!p.inVentId && p.eliminateCooldown > 0) {
+      // CLASSIC RULE: Impostor kill/tag cooldown PAUSES while in a vent or console!
+      const paused = Boolean(p.inVentId) || (localInConsole && p.isLocal);
+      if (!paused && p.eliminateCooldown > 0) {
         p.eliminateCooldown = Math.max(0, p.eliminateCooldown - dt);
       }
       if (p.ventCooldown > 0) p.ventCooldown = Math.max(0, p.ventCooldown - dt);
@@ -815,11 +1025,17 @@ export class GameEngine {
     killer.lungeTimer = 0.24;
     killer.lungeDirX = dx / d;
     killer.lungeDirY = dy / d;
-    const lungeX = victim.x * 0.65 + killer.x * 0.35;
-    const lungeY = victim.y * 0.65 + killer.y * 0.35;
-    if (isPointWalkable(lungeX, lungeY, PLAYER_RADIUS, this.doors)) {
-      killer.x = lungeX;
-      killer.y = lungeY;
+    // Official game behavior: snap killer directly onto victim's position (fallback to 65% if blocked)
+    if (isPointWalkable(victim.x, victim.y, PLAYER_RADIUS, this.doors)) {
+      killer.x = victim.x;
+      killer.y = victim.y;
+    } else {
+      const lungeX = victim.x * 0.65 + killer.x * 0.35;
+      const lungeY = victim.y * 0.65 + killer.y * 0.35;
+      if (isPointWalkable(lungeX, lungeY, PLAYER_RADIUS, this.doors)) {
+        killer.x = lungeX;
+        killer.y = lungeY;
+      }
     }
     killer.eliminateCooldown = this.settings.eliminateCooldown;
     killer.flashTimer = 0.32;
@@ -892,13 +1108,15 @@ export class GameEngine {
     const task = player.tasks.find((t) => t.stationId === stationId && !t.completed);
     if (!task) return false;
     task.completed = true;
-    const station = getStationById(stationId);
-    if (station?.visual && this.settings.visualTasks) {
-      player.visualTaskTimer = 2.6;
-      this.callbacks.onVisualTask?.(player);
+    if (player.alive) {
+      const station = getStationById(stationId);
+      if (station?.visual && this.settings.visualTasks) {
+        player.visualTaskTimer = 2.6;
+        this.callbacks.onVisualTask?.(player);
+      }
+      this.effects.spawnBurst(player.x, player.y, '#22c55e', 16, 130);
+      this.effects.spawnCallout(player.x, player.y - 34, 'DONE', '#4ade80');
     }
-    this.effects.spawnBurst(player.x, player.y, '#22c55e', 16, 130);
-    this.effects.spawnCallout(player.x, player.y - 34, 'DONE', '#4ade80');
     this.callbacks.onTaskComplete?.(player, task);
     return true;
   }
@@ -993,7 +1211,7 @@ export class GameEngine {
       if (isEng && !isImp) player.ventCooldown = ENGINEER_VENT_COOLDOWN;
       this.ventAnims.set(ventId, 0.55);
       this.effects.spawnSteam(vent.x, vent.y, 10);
-      this.callbacks.onVent?.(player, ventId);
+      this.callbacks.onVent?.(player, ventId, true);
       return true;
     }
 
@@ -1009,7 +1227,7 @@ export class GameEngine {
       player.vy = 0;
       this.ventAnims.set(ventId, 0.55);
       this.effects.spawnSteam(vent.x, vent.y, 10);
-      this.callbacks.onVent?.(player, ventId);
+      this.callbacks.onVent?.(player, ventId, true);
       return true;
     }
     return false;
@@ -1026,7 +1244,7 @@ export class GameEngine {
     player.y = target.y;
     this.ventAnims.set(target.id, 0.55);
     this.effects.spawnSteam(target.x, target.y, 8);
-    this.callbacks.onVent?.(player, target.id);
+    this.callbacks.onVent?.(player, target.id, false);
     return true;
   }
 
@@ -1048,6 +1266,7 @@ export class GameEngine {
     this.meeting = {
       callerId: caller.id,
       reason,
+      bodyId: body?.id,
       bodySuitIndex: body?.suitIndex,
       bodyName: body?.name,
       bodyRoomName: room?.name ?? 'CORRIDOR',
@@ -1261,7 +1480,7 @@ export class GameEngine {
     const res: MatchResult = {
       winner,
       reason,
-      impostorIds: this.players.filter((p) => p.role === 'IMPOSTOR').map((p) => p.id),
+      impostorIds: this.players.filter((p) => p.inMatch !== false && p.role === 'IMPOSTOR').map((p) => p.id),
       tasksDone: tasks.done,
       tasksTotal: tasks.total,
       durationSec: Math.max(1, Math.round((performance.now() - this.matchStartTime) / 1000)),

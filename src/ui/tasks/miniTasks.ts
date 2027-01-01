@@ -859,73 +859,206 @@ function createMeteorsTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniT
   };
 }
 
-/* 9. NEW: Signal Match (align oscillating dual sine waves) */
+/* 9. Signal Match (align oscillating dual sine waves with live sync feedback) */
 function createSignalTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTaskInstance {
   const targetFreq = 2 + Math.floor(Math.random() * 3) * 0.5;
-  const targetPhase = Math.round((Math.random() * 4 - 2) * 10) / 10;
+  const phaseChoices = [-2, -1.5, -1, 1, 1.5, 2];
+  const targetPhase = phaseChoices[Math.floor(Math.random() * phaseChoices.length)];
+  const FREQ_MIN = 1;
+  const FREQ_MAX = 4;
+  const PHASE_MIN = -2;
+  const PHASE_MAX = 2;
+  const STEP = 0.5;
+  const HOLD_DURATION = 0.4;
+
   let freq = 1.5;
   let phase = 0;
-  let t = 0;
+  let waveTime = 0;
   let rafId: number | null = null;
   let last = performance.now();
   let holdMatch = 0;
+  let prevFreqLocked = false;
+  let prevPhaseLocked = false;
   let done = false;
 
+  const formatPhase = (p: number): string => (p > 0 ? `+${p.toFixed(1)}` : p.toFixed(1));
+
   container.innerHTML = `
-    <div class="task-hint" data-sig-hint>Match the teal wave to the gold wave</div>
+    <div class="task-hint" data-sig-hint>Match frequency first, then align phase</div>
     <div class="signal-wrap metal-panel">
-      <svg class="signal-svg" viewBox="0 0 320 120" aria-hidden="true">
-        <path class="wave-target" fill="none" stroke="#f59e0b" stroke-width="3.5" stroke-dasharray="6 4"/>
-        <path class="wave-user" fill="none" stroke="#2dd4bf" stroke-width="4"/>
-      </svg>
-      <label class="slider-row"><span>FREQUENCY</span><input type="range" data-freq min="1" max="4" step="0.5" value="${freq}"/></label>
-      <label class="slider-row"><span>PHASE</span><input type="range" data-phase min="-2" max="2" step="0.5" value="${phase}"/></label>
+      <div class="signal-screen">
+        <svg class="signal-svg" viewBox="0 0 320 120" aria-hidden="true">
+          <g class="signal-grid" stroke="rgba(148,163,184,0.16)" stroke-width="1">
+            <line x1="0" y1="30" x2="320" y2="30"/>
+            <line x1="0" y1="60" x2="320" y2="60" stroke="rgba(148,163,184,0.3)" stroke-dasharray="4 4"/>
+            <line x1="0" y1="90" x2="320" y2="90"/>
+            <line x1="80" y1="0" x2="80" y2="120"/>
+            <line x1="160" y1="0" x2="160" y2="120"/>
+            <line x1="240" y1="0" x2="240" y2="120"/>
+          </g>
+          <path class="wave-target" fill="none" stroke="#f59e0b" stroke-width="3.5" stroke-dasharray="7 5" opacity="0.95"/>
+          <path class="wave-user" fill="none" stroke="#2dd4bf" stroke-width="4" stroke-linecap="round"/>
+        </svg>
+        <div class="signal-meter">
+          <div class="signal-meter-head">
+            <span>ALIGNMENT</span>
+            <strong data-sync-pct>0%</strong>
+          </div>
+          <div class="signal-meter-track">
+            <div class="signal-meter-fill" data-sync-fill></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="signal-control">
+        <div class="signal-control-head">
+          <label for="sig-freq-input">FREQUENCY</label>
+          <div class="signal-control-meta">
+            <span class="signal-val" data-freq-val>${freq.toFixed(1)} Hz</span>
+            <span class="signal-badge" data-freq-badge>OFF</span>
+          </div>
+        </div>
+        <div class="signal-slider-bar">
+          <button type="button" class="signal-step-btn" data-step="freq:-1" aria-label="Decrease frequency">-</button>
+          <input id="sig-freq-input" type="range" class="signal-range" data-freq min="${FREQ_MIN}" max="${FREQ_MAX}" step="${STEP}" value="${freq}"/>
+          <button type="button" class="signal-step-btn" data-step="freq:1" aria-label="Increase frequency">+</button>
+        </div>
+      </div>
+
+      <div class="signal-control">
+        <div class="signal-control-head">
+          <label for="sig-phase-input">PHASE</label>
+          <div class="signal-control-meta">
+            <span class="signal-val" data-phase-val>${formatPhase(phase)}</span>
+            <span class="signal-badge" data-phase-badge>OFF</span>
+          </div>
+        </div>
+        <div class="signal-slider-bar">
+          <button type="button" class="signal-step-btn" data-step="phase:-1" aria-label="Decrease phase">-</button>
+          <input id="sig-phase-input" type="range" class="signal-range" data-phase min="${PHASE_MIN}" max="${PHASE_MAX}" step="${STEP}" value="${phase}"/>
+          <button type="button" class="signal-step-btn" data-step="phase:1" aria-label="Increase phase">+</button>
+        </div>
+      </div>
     </div>
   `;
 
+  const wrap = container.querySelector('.signal-wrap') as HTMLElement;
   const targetPath = container.querySelector('.wave-target') as SVGPathElement;
   const userPath = container.querySelector('.wave-user') as SVGPathElement;
   const hint = container.querySelector('[data-sig-hint]') as HTMLElement;
+  const syncPctEl = container.querySelector('[data-sync-pct]') as HTMLElement;
+  const syncFillEl = container.querySelector('[data-sync-fill]') as HTMLElement;
   const freqInp = container.querySelector('[data-freq]') as HTMLInputElement;
   const phaseInp = container.querySelector('[data-phase]') as HTMLInputElement;
+  const freqValEl = container.querySelector('[data-freq-val]') as HTMLElement;
+  const phaseValEl = container.querySelector('[data-phase-val]') as HTMLElement;
+  const freqBadge = container.querySelector('[data-freq-badge]') as HTMLElement;
+  const phaseBadge = container.querySelector('[data-phase-badge]') as HTMLElement;
 
   const makeWave = (f: number, p: number, time: number): string => {
     let d = '';
-    for (let x = 0; x <= 320; x += 8) {
-      const y = 60 + Math.sin((x / 320) * Math.PI * 2 * f + p + time * 2.2) * 34;
+    for (let x = 0; x <= 320; x += 4) {
+      const y = 60 + Math.sin((x / 320) * Math.PI * 2 * f + p + time) * 34;
       d += x === 0 ? `M ${x} ${y.toFixed(1)}` : ` L ${x} ${y.toFixed(1)}`;
     }
     return d;
   };
 
-  const onFreq = () => { freq = Number(freqInp.value); cb.onTick(); };
-  const onPhase = () => { phase = Number(phaseInp.value); cb.onTick(); };
+  const clampStep = (val: number, min: number, max: number): number =>
+    Math.max(min, Math.min(max, Math.round(val / STEP) * STEP));
+
+  const syncControlReadouts = (silent = false) => {
+    freqValEl.textContent = `${freq.toFixed(1)} Hz`;
+    phaseValEl.textContent = formatPhase(phase);
+    const freqLocked = Math.abs(freq - targetFreq) < 0.05;
+    const phaseLocked = Math.abs(phase - targetPhase) < 0.05;
+
+    freqBadge.textContent = freqLocked ? 'LOCKED' : freq < targetFreq ? 'LOW' : 'HIGH';
+    freqBadge.classList.toggle('is-locked', freqLocked);
+    phaseBadge.textContent = phaseLocked ? 'LOCKED' : 'ALIGN';
+    phaseBadge.classList.toggle('is-locked', phaseLocked);
+
+    userPath.setAttribute(
+      'stroke',
+      freqLocked && phaseLocked ? '#4ade80' : freqLocked ? '#38bdf8' : '#2dd4bf'
+    );
+    if (!silent && ((freqLocked && !prevFreqLocked) || (phaseLocked && !prevPhaseLocked))) {
+      (cb.onSnap ?? cb.onTick)();
+    }
+    prevFreqLocked = freqLocked;
+    prevPhaseLocked = phaseLocked;
+  };
+
+  const setFreq = (val: number) => {
+    if (done) return;
+    freq = clampStep(val, FREQ_MIN, FREQ_MAX);
+    freqInp.value = String(freq);
+    syncControlReadouts();
+    cb.onTick();
+  };
+
+  const setPhase = (val: number) => {
+    if (done) return;
+    phase = clampStep(val, PHASE_MIN, PHASE_MAX);
+    phaseInp.value = String(phase);
+    syncControlReadouts();
+    cb.onTick();
+  };
+
+  const onFreq = () => setFreq(Number(freqInp.value));
+  const onPhase = () => setPhase(Number(phaseInp.value));
+  const onStepClick = (e: MouseEvent) => {
+    const btn = (e.target as HTMLElement).closest('[data-step]') as HTMLButtonElement | null;
+    if (!btn || done) return;
+    const [kind, dirStr] = (btn.dataset.step ?? '').split(':');
+    const delta = Number(dirStr) * STEP;
+    if (kind === 'freq') setFreq(freq + delta);
+    else if (kind === 'phase') setPhase(phase + delta);
+  };
+
   freqInp.addEventListener('input', onFreq);
   phaseInp.addEventListener('input', onPhase);
+  wrap.addEventListener('click', onStepClick);
+  syncControlReadouts(true);
 
   const tick = (now: number) => {
     if (done) return;
     const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
-    t += dt;
-    targetPath.setAttribute('d', makeWave(targetFreq, targetPhase, t));
-    userPath.setAttribute('d', makeWave(freq, phase, t));
 
-    const matched = Math.abs(freq - targetFreq) < 0.05 && Math.abs(phase - targetPhase) <= 0.5;
+    const freqLocked = Math.abs(freq - targetFreq) < 0.05;
+    const phaseLocked = Math.abs(phase - targetPhase) < 0.05;
+    const matched = freqLocked && phaseLocked;
+
+    const driftSpeed = matched ? 0.08 : freqLocked ? 0.25 : 0.55;
+    waveTime += dt * driftSpeed;
+    targetPath.setAttribute('d', makeWave(targetFreq, targetPhase, waveTime));
+    userPath.setAttribute('d', makeWave(freq, phase, waveTime));
+
+    const freqScore = Math.max(0, 1 - Math.abs(freq - targetFreq) / 2.0);
+    const phaseScore = Math.max(0, 1 - Math.abs(phase - targetPhase) / 3.0);
+    const alignPct = matched ? 100 : Math.min(99, Math.round((freqScore * 0.55 + phaseScore * 0.45) * 100));
+    syncPctEl.textContent = `${alignPct}%`;
+    syncFillEl.style.width = `${alignPct}%`;
+    syncFillEl.classList.toggle('is-locked', matched);
+    syncFillEl.classList.toggle('is-close', !matched && freqLocked);
+
     if (matched) {
       holdMatch += dt;
-      const pct = Math.min(100, Math.round((holdMatch / 0.65) * 100));
+      const pct = Math.min(100, Math.round((holdMatch / HOLD_DURATION) * 100));
       hint.textContent = `LOCKING SIGNAL... ${pct}%`;
       hint.classList.add('status-ok');
-      if (holdMatch >= 0.65) {
+      if (holdMatch >= HOLD_DURATION) {
         done = true;
         (cb.onSnap ?? cb.onTick)();
         cb.onComplete();
         return;
       }
     } else {
-      holdMatch = 0;
-      hint.textContent = 'Match the teal wave to the gold wave';
+      holdMatch = Math.max(0, holdMatch - dt * 1.5);
+      hint.textContent = freqLocked
+        ? 'Frequency locked! Align the phase'
+        : 'Match frequency first, then align phase';
       hint.classList.remove('status-ok');
     }
     rafId = window.requestAnimationFrame(tick);
@@ -938,6 +1071,7 @@ function createSignalTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTa
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       freqInp.removeEventListener('input', onFreq);
       phaseInp.removeEventListener('input', onPhase);
+      wrap.removeEventListener('click', onStepClick);
     },
   };
 }

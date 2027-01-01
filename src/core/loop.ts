@@ -15,6 +15,7 @@ export interface LoopCallbacks {
 export class FixedLoop {
   private rafId: number | null = null;
   private running = false;
+  private runGen = 0;
   private lastMs = 0;
   private accumulator = 0;
   private callbacks: LoopCallbacks;
@@ -33,6 +34,7 @@ export class FixedLoop {
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.runGen++;
     this.lastMs = performance.now();
     this.fpsSampleStart = this.lastMs;
     this.framesSinceCheck = 0;
@@ -42,6 +44,7 @@ export class FixedLoop {
 
   stop(): void {
     this.running = false;
+    this.runGen++;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -51,6 +54,7 @@ export class FixedLoop {
 
   private tick = (nowMs: number): void => {
     if (!this.running) return;
+    const gen = this.runGen;
     try {
       let rawDt = (nowMs - this.lastMs) / 1000;
       this.lastMs = nowMs;
@@ -81,7 +85,7 @@ export class FixedLoop {
       this.callbacks.onError(err);
     }
 
-    if (this.running) {
+    if (this.running && gen === this.runGen) {
       this.rafId = window.requestAnimationFrame(this.tick);
     }
   };

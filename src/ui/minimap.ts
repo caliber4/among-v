@@ -40,9 +40,9 @@ export class MinimapOverlay {
           <span><i class="dot dot-task"></i>Task</span>
           <span><i class="dot dot-common"></i>Shared</span>
           <span><i class="dot dot-visual"></i>Visual</span>
-          <span><i class="dot dot-call"></i>Emergency</span>
+          <span><i class="dot dot-call"></i>Meeting</span>
           <span><i class="dot dot-cam"></i>Cameras</span>
-          <span><i class="dot dot-admin"></i>Admin</span>
+          <span><i class="dot dot-admin"></i>Sensors</span>
           <span><i class="dot dot-alert"></i>Sabotage</span>
           <span class="legend-key">M / ESC to close</span>
         </div>
@@ -69,7 +69,7 @@ export class MinimapOverlay {
     this.el.classList.toggle('hidden', !show);
   }
 
-  draw(engine: GameEngine, nowMs: number): void {
+  draw(engine: GameEngine, nowMs: number, trackedTaskId: string | null = null): void {
     if (!this.visible) return;
     const ctx = this.ctx;
     const w = this.canvas.width;
@@ -155,8 +155,16 @@ export class MinimapOverlay {
         if (!st) continue;
         const tx = st.x * sx;
         const ty = st.y * sy;
-        const r = 6 + pulse * 2.5;
+        const isTracked = trackedTaskId === st.id;
+        const r = (isTracked ? 7.5 : 6) + pulse * (isTracked ? 3.2 : 2.5);
         ctx.save();
+        if (isTracked) {
+          ctx.strokeStyle = '#4ade80';
+          ctx.lineWidth = 2.8;
+          ctx.beginPath();
+          ctx.arc(tx, ty, r + 5 + pulse * 4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         if (st.common) {
           ctx.translate(tx, ty);
           ctx.rotate(Math.PI / 4);
