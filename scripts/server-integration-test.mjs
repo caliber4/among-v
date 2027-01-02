@@ -19,17 +19,27 @@ function nextMessage(socket, predicate, ms = 10000) {
 }
 try {
   await Promise.race([once(server.stdout, 'data'), timeout(10000)]);
-  const host = new WebSocket(`ws://127.0.0.1:${port}`); clients.push(host); await once(host, 'open');
+  let host = new WebSocket(`ws://127.0.0.1:${port}`); clients.push(host); await once(host, 'open');
   let response = nextMessage(host, m => m.type === 'joined');
   host.send(JSON.stringify({ type: 'create_room', name: 'Host', suitIndex: 0 }));
   const joined = await response;
-  const guest = new WebSocket(`ws://127.0.0.1:${port}`); clients.push(guest); await once(guest, 'open');
+  let guest = new WebSocket(`ws://127.0.0.1:${port}`); clients.push(guest); await once(guest, 'open');
   response = nextMessage(guest, m => m.type === 'joined');
   guest.send(JSON.stringify({ type: 'join_room', code: joined.snapshot.code, name: 'Guest', suitIndex: 1 }));
   const guestJoined = await response;
   assert.equal(guestJoined.snapshot.code, joined.snapshot.code);
+  response = nextMessage(guest, m => m.type === 'snapshot' && m.snapshot.hostId === guestJoined.playerId);
+  host.terminate();
+  await response;
+  host = new WebSocket(`ws://127.0.0.1:${port}`); clients.push(host); await once(host, 'open');
+  response = nextMessage(host, m => m.type === 'joined');
+  host.send(JSON.stringify({ type: 'join_room', code: joined.snapshot.code, token: joined.token, name: 'Host', suitIndex: 0 }));
+  const rejoined = await response;
+  assert.equal(rejoined.playerId, joined.playerId, 'Reconnecting should restore the original player');
+  assert.equal(rejoined.snapshot.hostId, guestJoined.playerId, 'The migrated host should retain control');
+  console.log('PASS host migration and token-based reconnect');
   response = nextMessage(guest, m => m.type === 'snapshot' && m.snapshot.phase === 'PLAYING');
-  host.send(JSON.stringify({ type: 'start_match', settings: { playerCount: 6, impostorCount: 1, botBackfill: true } }));
+  guest.send(JSON.stringify({ type: 'start_match', settings: { playerCount: 6, impostorCount: 1, botBackfill: true } }));
   const { snapshot } = await response;
   assert.equal(snapshot.players.length, 6);
   assert.equal(snapshot.players.filter(p => p.isBot).length, 4);
@@ -38,6 +48,17 @@ try {
   assert.ok(snapshot.players.filter(p => p.id !== self.id).every(p => p.role === undefined));
   assert.equal(snapshot.botMemories, undefined);
   assert.ok(snapshot.players.every(p => p.botMemories === undefined));
+  response = nextMessage(host, m => m.type === 'snapshot' && m.snapshot.players.some(p => p.id === guestJoined.playerId && !p.connected && p.isBot));
+  guest.terminate();
+  await response;
+  guest = new WebSocket(`ws://127.0.0.1:${port}`); clients.push(guest); await once(guest, 'open');
+  response = nextMessage(guest, m => m.type === 'joined');
+  guest.send(JSON.stringify({ type: 'join_room', code: joined.snapshot.code, token: guestJoined.token, name: 'Guest', suitIndex: 1 }));
+  const restored = await response;
+  assert.equal(restored.playerId, guestJoined.playerId);
+  assert.equal(restored.snapshot.players.find(p => p.id === guestJoined.playerId).role, self.role, 'Reconnect should preserve the role');
+  assert.equal(restored.snapshot.players.find(p => p.id === guestJoined.playerId).isBot, false);
+  console.log('PASS in-match reconnect restores the same player and role');
   response = nextMessage(host, m => m.type === 'snapshot' && ['MEETING', 'VOTING'].includes(m.snapshot.phase) &&
     m.snapshot.meeting?.messages.some(message => message.senderId.startsWith('bot-')), 35000);
   const emergencyTimer = setInterval(() => {

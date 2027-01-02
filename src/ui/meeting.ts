@@ -1,6 +1,6 @@
 import { GameEngine } from '../game/engine';
 import { profileIframeHtml } from '../net/free4talk';
-import { HintProgress, QuickIconId, SUIT_PALETTES } from '../types';
+import { ChatNameRef, HintProgress, QuickIconId, SUIT_PALETTES } from '../types';
 import { GHOST_PHRASES, QUICK_PHRASES, iconSvg, quickIconSvg, suitPortraitSvg } from './icons';
 
 export interface MeetingCallbacks {
@@ -33,8 +33,11 @@ export class MeetingOverlay {
   private cb: MeetingCallbacks;
   private lastMsgKey = '';
   private lastGridKey = '';
+  private lastSubKey = '';
   private quickGhostMode: boolean | null = null;
   private isComposing = false;
+  private selectedVote: string | null = null;
+  private confirmBtn: HTMLButtonElement;
 
   constructor(parent: HTMLElement, cb: MeetingCallbacks) {
     this.cb = cb;
@@ -73,6 +76,7 @@ export class MeetingOverlay {
             <div class="vote-grid" data-grid></div>
             <div class="vote-footer">
               <button type="button" class="btn-chunky btn-steel skip-btn" data-skip>SKIP VOTE</button>
+              <button type="button" class="btn-chunky confirm-vote hidden" data-confirm-vote>CONFIRM VOTE</button>
               <span class="vote-status-msg" data-vote-status></span>
               <div class="skip-tally" data-skip-tally></div>
             </div>
@@ -103,6 +107,7 @@ export class MeetingOverlay {
     this.timerNumEl = this.el.querySelector('[data-timer]')!;
     this.gridEl = this.el.querySelector('[data-grid]')!;
     this.skipBtn = this.el.querySelector('[data-skip]')!;
+    this.confirmBtn = this.el.querySelector('[data-confirm-vote]')!;
     this.skipTallyEl = this.el.querySelector('[data-skip-tally]')!;
     this.chatListEl = this.el.querySelector('[data-chat-list]')!;
     this.chatInput = this.el.querySelector('[data-input]')!;
@@ -122,12 +127,19 @@ export class MeetingOverlay {
       if (!card || card.disabled) return;
       const pid = card.dataset.pid!;
       this.lastGridKey = '';
-      this.cb.onVote(pid);
+      this.selectedVote = pid;
     });
 
     this.skipBtn.addEventListener('click', () => {
       this.lastGridKey = '';
-      this.cb.onVote('SKIP');
+      this.selectedVote = 'SKIP';
+    });
+
+    this.confirmBtn.addEventListener('click', () => {
+      if (!this.selectedVote || this.confirmBtn.disabled) return;
+      const target = this.selectedVote;
+      this.selectedVote = null;
+      this.cb.onVote(target);
     });
 
     this.el.querySelector('[data-quick-toggle]')?.addEventListener('click', () => {
@@ -149,6 +161,7 @@ export class MeetingOverlay {
     });
     this.chatInput.addEventListener('compositionend', () => {
       this.isComposing = false;
+      this.selectedVote = null;
     });
 
     const form = this.el.querySelector('[data-form]') as HTMLFormElement;
@@ -167,6 +180,7 @@ export class MeetingOverlay {
     if (!visible) {
       this.lastMsgKey = '';
       this.lastGridKey = '';
+      this.lastSubKey = '';
       this.skipTallyEl.innerHTML = '';
       this.quickPanel.classList.add('hidden');
       this.chatInput.value = '';
@@ -193,13 +207,44 @@ export class MeetingOverlay {
       ? 'VOTE RESULTS'
       : votingOpen
         ? local?.alive ? 'CAST YOUR VOTE' : 'CREW VOTING'
-        : 'WHO IS SUS?';
+        : meeting.reason === 'body' ? 'BODY REPORTED' : 'EMERGENCY MEETING';
 
     if (meeting.reason === 'body') {
-      this.subtitleEl.textContent = `${meeting.bodyName ?? 'Crewmate'} found in ${meeting.bodyRoomName ?? 'CORRIDOR'}`;
+      const subKey = `body:${meeting.bodyF4tId ?? ''}:${meeting.bodyName ?? ''}:${meeting.bodyRoomName ?? 'CORRIDOR'}`;
+      if (subKey !== this.lastSubKey) {
+        this.lastSubKey = subKey;
+        const bodyHtml = meeting.bodyF4tId
+          ? profileIframeHtml('name', meeting.bodyF4tId, {
+              width: '104px',
+              height: '16px',
+              fontSize: '12px',
+              fontWeight: '800',
+              color: '#cbd5e1',
+              textAlign: 'left',
+              lineHeight: '16px',
+            })
+          : escapeHtml(meeting.bodyName ?? 'Crewmate');
+        this.subtitleEl.innerHTML = `${bodyHtml} found in ${escapeHtml(meeting.bodyRoomName ?? 'CORRIDOR')}`;
+      }
     } else {
       const caller = engine.players.find((p) => p.id === meeting.callerId);
-      this.subtitleEl.textContent = `Called by ${caller?.name ?? 'Crewmate'}`;
+      const callerF4tId = meeting.callerF4tId ?? caller?.f4tId;
+      const subKey = `call:${callerF4tId ?? ''}:${caller?.name ?? ''}`;
+      if (subKey !== this.lastSubKey) {
+        this.lastSubKey = subKey;
+        const callerHtml = callerF4tId
+          ? profileIframeHtml('name', callerF4tId, {
+              width: '104px',
+              height: '16px',
+              fontSize: '12px',
+              fontWeight: '800',
+              color: '#cbd5e1',
+              textAlign: 'left',
+              lineHeight: '16px',
+            })
+          : escapeHtml(caller?.name ?? 'Crewmate');
+        this.subtitleEl.innerHTML = `Called by ${callerHtml}`;
+      }
     }
 
     const totalMs = Math.max(1000, (votingOpen ? engine.settings.votingTime : engine.settings.discussionTime) * 1000);
@@ -225,7 +270,7 @@ export class MeetingOverlay {
         ? 'WATCHING - Spectators observe discussion and voting.'
         : isGhost
           ? 'Ghosts can watch and chat with other ghosts.'
-          : 'Share clues before voting opens.';
+          : 'Discuss clues, then vote.';
       this.hintEl.classList.add('is-discuss');
     } else if (isSpectator) {
       this.hintEl.textContent = `VOTING - ${votesCast}/${livingPlayers.length} voted (Spectating)`;
@@ -236,11 +281,14 @@ export class MeetingOverlay {
     } else if (localVotedFor) {
       this.hintEl.textContent = `VOTE LOCKED - ${votesCast}/${livingPlayers.length} voted. Waiting for crew...`;
       this.hintEl.classList.add('is-done');
+    } else if (this.selectedVote) {
+      this.hintEl.textContent = this.selectedVote === 'SKIP' ? 'Skip: no vote for a player.' : 'Check your selection, then confirm.';
+      this.hintEl.classList.add('is-vote');
     } else if (hints.voted) {
       this.hintEl.textContent = `VOTING - ${votesCast}/${livingPlayers.length} voted`;
       this.hintEl.classList.add('is-vote');
     } else {
-      this.hintEl.textContent = `VOTING - Tap a player card to vote, or press SKIP (${votesCast}/${livingPlayers.length})`;
+      this.hintEl.textContent = `Select a player or skip (${votesCast}/${livingPlayers.length} voted)`;
       this.hintEl.classList.add('is-vote');
     }
 
@@ -273,7 +321,10 @@ export class MeetingOverlay {
     this.skipBtn.classList.toggle('hidden', !local?.alive && !revealingVotes);
     this.skipBtn.textContent = revealingVotes ? 'SKIPPED' : 'SKIP VOTE';
     this.skipBtn.disabled = !canVote;
-    this.skipBtn.classList.toggle('is-chosen', localVotedFor === 'SKIP');
+    this.skipBtn.classList.toggle('is-chosen', localVotedFor === 'SKIP' || (canVote && this.selectedVote === 'SKIP'));
+    if (!canVote) this.selectedVote = null;
+    this.confirmBtn.classList.toggle('hidden', !canVote || !this.selectedVote);
+    this.confirmBtn.disabled = !canVote || !this.selectedVote;
 
     // Highlight latest speaker card briefly (spectators do not see ghost-channel messages)
     const visibleMsgs = meeting.messages.filter((m) => m.channel !== 'ghost' || isGhost);
@@ -292,9 +343,10 @@ export class MeetingOverlay {
       engine.settings.anonymousVotes ? 'A' : 'P',
       local?.role ?? '',
       localVotedFor ?? '',
+      this.selectedVote ?? '',
       speakerId,
       engine.players
-        .map((p) => `${p.id}:${p.alive ? 1 : 0}:${p.name}:${p.suitIndex}:${p.f4tId ?? ''}:${p.cardStyle ?? ''}:${meeting.votes[p.id] ?? ''}`)
+        .map((p) => `${p.id}:${p.alive ? 1 : 0}:${p.connected ? 1 : 0}:${p.name}:${p.suitIndex}:${p.f4tId ?? ''}:${p.cardStyle ?? ''}:${meeting.votes[p.id] ?? ''}`)
         .join(','),
       votesSig,
     ].join('|');
@@ -312,7 +364,7 @@ export class MeetingOverlay {
           const suit = SUIT_PALETTES[p.suitIndex] ?? SUIT_PALETTES[0];
           const voted = Boolean(meeting.votes[p.id]);
           const isCaller = p.id === meeting.callerId;
-          const isMyPick = localVotedFor === p.id && !revealingVotes;
+          const isMyPick = (localVotedFor === p.id || (canVote && this.selectedVote === p.id)) && !revealingVotes;
           const isSpeaking = p.id === speakerId && p.alive;
           const isAllyImp = local?.role === 'IMPOSTOR' && p.role === 'IMPOSTOR';
           const mySubTag = p.isLocal && p.subRole !== 'STANDARD' ? p.subRole : '';
@@ -329,13 +381,14 @@ export class MeetingOverlay {
           const isDarkCard = cardStyle === 'stars';
           return `
             <div class="vote-card-wrap ${!p.alive ? 'is-down' : ''} ${isMyPick ? 'is-my-pick' : ''} ${isSpeaking ? 'is-speaking' : ''}">
-              <button type="button" class="vote-card card-${escapeHtml(cardStyle)}" style="--suit-c:${suit.body}" data-pid="${escapeHtml(p.id)}" ${!canVote || !p.alive ? 'disabled' : ''}>
+              <button type="button" class="vote-card card-${escapeHtml(cardStyle)}" style="--suit-c:${suit.body}" data-pid="${escapeHtml(p.id)}" aria-pressed="${isMyPick}" ${!canVote || !p.alive ? 'disabled' : ''}>
                 <div class="vote-avatar" style="background:${suit.body}22;border-color:${suit.body}">${suitPortraitSvg(p.suitIndex, 34, p.visorTint, p.hat)}</div>
                 <div class="vote-info">
                   <span class="vote-name ${isAllyImp ? 'imp-name' : ''}">${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '112px', height: '18px', fontSize: '13px', color: isAllyImp ? '#ef4444' : isDarkCard ? '#f8fafc' : '#0f172a' }) : escapeHtml(p.name)}</span>
                   <div class="vote-meta-row">
-                    <span class="vote-suit">${suit.name}</span>
+                    ${p.f4tId ? '' : `<span class="vote-suit">${suit.name}</span>`}
                     ${p.isLocal ? `<em class="you-tag">YOU</em>` : ''}
+                    ${!p.connected ? `<em class="dc-tag">DC</em>` : ''}
                     ${mySubTag ? `<em class="sub-role-tag">${escapeHtml(mySubTag)}</em>` : ''}
                     ${!p.alive ? `<em class="out-tag">OUT</em>` : ''}
                   </div>
@@ -345,7 +398,7 @@ export class MeetingOverlay {
                           anon
                             ? Array.from({ length: voteCount }, () => `<span class="anon-vote-dot" title="Anonymous vote">?</span>`).join('')
                             : voters
-                                .map((v) => `<span class="voter-pip" title="${escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 18, v.visorTint, v.hat)}</span>`)
+                                .map((v) => `<span class="voter-pip" title="${v.f4tId ? 'Voted' : escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 18, v.visorTint, v.hat)}</span>`)
                                 .join('')
                         }</div>`
                       : ''
@@ -377,7 +430,7 @@ export class MeetingOverlay {
           this.skipTallyEl.innerHTML = skippers.length > 0
             ? `<span class="badge-tally">${skippers.length}</span>` +
               skippers
-                .map((v) => `<span class="voter-pip" title="${escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 22, v.visorTint, v.hat)}</span>`)
+                .map((v) => `<span class="voter-pip" title="${v.f4tId ? 'Skipped' : escapeHtml(v.name)}">${suitPortraitSvg(v.suitIndex, 22, v.visorTint, v.hat)}</span>`)
                 .join('')
             : '';
         }
@@ -397,7 +450,7 @@ export class MeetingOverlay {
       this.chatListEl.innerHTML = visibleMsgs
         .map((m) => {
           if (m.system) {
-            return `<div class="chat-msg is-system">${escapeHtml(m.text)}</div>`;
+            return `<div class="chat-msg is-system">${renderTextWithF4TRefs(m.text, m.nameRefs, '#fde047')}</div>`;
           }
           const suit = SUIT_PALETTES[m.suitIndex] ?? SUIT_PALETTES[0];
           const isMe = m.senderId === local?.id;
@@ -411,7 +464,7 @@ export class MeetingOverlay {
                 <strong>${isMe ? 'You' : nameHtml}${m.channel === 'ghost' ? ' (GHOST)' : ''}</strong>
                 <div class="chat-text">
                   ${m.iconId ? `<span class="chat-icon">${quickIconSvg(m.iconId, 14)}</span>` : ''}
-                  <span>${escapeHtml(m.text)}</span>
+                  <span>${renderTextWithF4TRefs(m.text, m.nameRefs, '#0f172a')}</span>
                 </div>
               </div>
             </div>
@@ -435,4 +488,46 @@ function escapeHtml(str: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function renderTextWithF4TRefs(text: string, nameRefs: ChatNameRef[] | undefined, color: string): string {
+  if (!nameRefs || nameRefs.length === 0) return escapeHtml(text);
+  const valid = nameRefs.filter(
+    (r) => typeof r?.name === 'string' && r.name.length > 0 && typeof r?.f4tId === 'string' && r.f4tId.length > 0
+  );
+  if (valid.length === 0) return escapeHtml(text);
+  const sorted = [...valid].sort((a, b) => b.name.length - a.name.length);
+  const lookup = new Map<string, string>();
+  for (const r of sorted) {
+    lookup.set(r.name.toLowerCase(), r.f4tId);
+  }
+  const pattern = new RegExp(`\\b(${sorted.map((r) => escapeRegex(r.name)).join('|')})\\b`, 'gi');
+  let out = '';
+  let lastIdx = 0;
+  for (const match of text.matchAll(pattern)) {
+    const idx = match.index ?? 0;
+    const raw = match[0];
+    out += escapeHtml(text.slice(lastIdx, idx));
+    const f4tId = lookup.get(raw.toLowerCase());
+    if (f4tId) {
+      out += profileIframeHtml('name', f4tId, {
+        width: '92px',
+        height: '15px',
+        fontSize: '11px',
+        fontWeight: '800',
+        color,
+        textAlign: 'center',
+        lineHeight: '15px',
+      });
+    } else {
+      out += escapeHtml(raw);
+    }
+    lastIdx = idx + raw.length;
+  }
+  out += escapeHtml(text.slice(lastIdx));
+  return out;
 }

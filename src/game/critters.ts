@@ -182,6 +182,19 @@ function makeHat(hat: HatId | SuitAccessory) {
       add(h, 'M-10 -18L-12 -29L-5 -24L0 -32L5 -24L12 -29L10 -18Z', '#ffda43', 2.2);
       oval(h, 0, -23, 2, 2, '#f43f5e');
       break;
+    case 'star':
+      add(h, 'M0 -36L3 -29L11 -28L5 -23L7 -16L0 -20L-7 -16L-5 -23L-11 -28L-3 -29Z', '#ffda43', 2);
+      break;
+    case 'orbit':
+      oval(h, 0, -27, 13, 5, '#80d8ff', 2);
+      oval(h, 0, -27, 7, 7, '#6d69d7', 2);
+      oval(h, 9, -30, 3, 3, '#ffda43', 1.5);
+      break;
+    case 'captain':
+      add(h, 'M-14 -18L-11 -30Q0 -35 11 -30L14 -18Z', '#e7f4f6', 2.2);
+      add(h, 'M-14 -20Q0 -24 14 -20L15 -16Q0 -19 -15 -16Z', '#31537c', 2);
+      add(h, 'M0 -29L2 -25L6 -25L3 -22L4 -19L0 -21L-4 -19L-3 -22L-6 -25L-2 -25Z', '#ffda43', 1);
+      break;
     case 'band':
       add(h, 'M-15 -19Q0 -24 15 -19L15 -15Q0 -19 -15 -15Z', milk, 2);
       break;
@@ -252,6 +265,88 @@ function paint(ctx: CanvasRenderingContext2D, layer: Layer) {
       ctx.stroke(path);
     }
   }
+}
+
+const boneLayer: Layer = (() => {
+  const l: Layer = [];
+  // Vertical cartoon bone protruding cleanly out of the severed lower torso
+  add(
+    l,
+    'M-4.6 1.5L-4.2 -13.5C-7.8 -14.2 -9 -19.2 -4.8 -20.8C-2.5 -21.7 -0.8 -20.2 0 -18.8C0.8 -20.2 2.5 -21.7 4.8 -20.8C9 -19.2 7.8 -14.2 4.2 -13.5L4.6 1.5Z',
+    milk,
+    2.4
+  );
+  // Subtle bone highlight streak for comic pop
+  add(l, 'M-1.8 -3L-1.7 -15.2', '#dbe4ee', 1.6);
+  return l;
+})();
+
+const halfStumpCache = new Map<number, { body: Layer; meat: Layer }>();
+
+function getHalfStump(index: number): { body: Layer; meat: Layer } {
+  const key = SUIT_PALETTES[index] ? index : 0;
+  let cached = halfStumpCache.get(key);
+  if (cached) return cached;
+  const { body, shade, highlight } = SUIT_PALETTES[key];
+  const bodyLayer: Layer = [];
+  // Stubby rounded lower torso matching the critter's exact suit palette
+  add(bodyLayer, 'M-18.5 1L18.5 1C20.5 14 14 19 0 19C-14 19 -20.5 14 -18.5 1Z', body, 2.7);
+  // Lower shading crescent for 3/4 volume
+  add(bodyLayer, 'M-16.5 9C-10 15.5 10 15.5 16.5 9C15.5 15 9.5 18 0 18C-9.5 18 -15.5 15 -16.5 9Z', shade, 0);
+  // Small specular shine patch on left flank
+  add(bodyLayer, 'M-12 5.5Q-9.5 7.5 -9.5 11.5', highlight, 0);
+
+  const meatLayer: Layer = [];
+  // Flat severed cross-section face with deep crimson core and thick ink rim
+  oval(meatLayer, 0, 1, 18.2, 6.8, '#7f1d1d', 2.5);
+  oval(meatLayer, 0, 0.8, 14.2, 4.6, '#b91c1c', 0);
+  // Inner rim shadow right around bone socket
+  oval(meatLayer, 0, 0.8, 6.2, 2.3, '#5c0f14', 0);
+
+  cached = { body: bodyLayer, meat: meatLayer };
+  halfStumpCache.set(key, cached);
+  return cached;
+}
+
+/** Iconic severed lower-half critter with protruding vertical bone (world Canvas 2D). */
+export function drawHalfCritter(ctx: CanvasRenderingContext2D, index: number, dir = 1): void {
+  const a = cast[index] ?? cast[0];
+  const stump = getHalfStump(index);
+  ctx.save();
+  ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.scale(dir, 1);
+  if (a.tail.length) {
+    ctx.save();
+    ctx.translate(0, 6);
+    ctx.scale(0.85, 0.85);
+    paint(ctx, a.tail);
+    ctx.restore();
+  }
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(8.5 * side, 17);
+    paint(ctx, a.foot);
+    ctx.restore();
+  }
+  paint(ctx, stump.body);
+  paint(ctx, stump.meat);
+  ctx.save();
+  ctx.translate(0, 0.5);
+  ctx.rotate(-0.07);
+  paint(ctx, boneLayer);
+  ctx.restore();
+  ctx.restore();
+}
+
+/** SVG version of the severed lower-half critter + bone for the victim kill cut-in. */
+export function suitHalfSvg(index: number, size = 64): string {
+  const a = cast[index] ?? cast[0];
+  const stump = getHalfStump(index);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="-33 -30 66 56" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    ${a.tail.length ? `<g transform="translate(0 6) scale(0.85)">${svg(a.tail)}</g>` : ''}
+    <g transform="translate(-8.5 17)">${svg(a.foot)}</g><g transform="translate(8.5 17)">${svg(a.foot)}</g>
+    ${svg(stump.body)}${svg(stump.meat)}
+    <g transform="translate(0 0.5) rotate(-4)">${svg(boneLayer)}</g></svg>`;
 }
 
 export function drawCritter(

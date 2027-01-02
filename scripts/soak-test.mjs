@@ -150,7 +150,7 @@ async function main() {
     const samples = [];
 
     for (let cycle = 0; cycle < 4; cycle++) {
-      await soakPage.click('[data-quick]');
+      await soakPage.click('button[data-quick]');
       await soakPage.waitForTimeout(3600);
       const midState = await soakPage.evaluate(() => window.__STARCREW_STATE__?.());
       if (!midState || midState.phase !== 'PLAYING') {
@@ -159,7 +159,7 @@ async function main() {
       await soakPage.keyboard.down('KeyD');
       await soakPage.waitForTimeout(350);
       await soakPage.keyboard.up('KeyD');
-      await soakPage.click('[data-settings]');
+      await soakPage.click('button[data-settings]:visible');
       await soakPage.waitForTimeout(150);
       await soakPage.click('[data-leave]');
       await soakPage.waitForTimeout(100);

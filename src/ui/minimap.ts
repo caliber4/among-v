@@ -137,8 +137,9 @@ export class MinimapOverlay {
     ctx.arc(EMERGENCY_POS.x * sx, EMERGENCY_POS.y * sy, 7, 0, Math.PI * 2);
     ctx.fill();
 
-    // Console markers (Security Cameras / Admin Sensor Table)
+    // Console markers (Security Cameras optional / Admin Sensor Table)
     for (const c of CONSOLES) {
+      if (c.kind === 'security' && !engine.settings.enableCameras) continue;
       ctx.fillStyle = c.kind === 'security' ? '#38bdf8' : '#a78bfa';
       ctx.fillRect(c.x * sx - 4, c.y * sy - 4, 8, 8);
       ctx.strokeStyle = '#0f172a';

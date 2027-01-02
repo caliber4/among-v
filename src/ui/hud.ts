@@ -1,7 +1,8 @@
 import { ActionAvailability, HintProgress, Player, SabotageKind } from '../types';
 import { GameEngine } from '../game/engine';
-import { CONSOLES, CORRIDORS, EMERGENCY_POS, ROOMS, TASK_STATIONS, VENTS, WORLD_H, WORLD_W, getRoomAt, getRoomById } from '../game/mapData';
-import { iconSvg } from './icons';
+import { CONSOLES, CORRIDORS, EMERGENCY_POS, ROOMS, TASK_STATIONS, VENTS, WORLD_H, WORLD_W, getRoomAt, getRoomById, getStationById } from '../game/mapData';
+import { profileIframeHtml } from '../net/free4talk';
+import { iconSvg, suitPortraitSvg } from './icons';
 
 export interface HudCallbacks {
   onUse: () => void;
@@ -77,6 +78,8 @@ export class HudOverlay {
   private cb: HudCallbacks;
   private tasksCollapsed = typeof window !== 'undefined' && window.innerWidth < 760;
   private hintStartTime = 0;
+  private wasAlive = true;
+  private ghostHintUntil = 0;
   private muted = false;
   private lastTaskKey = '';
   private lastVentKey = '';
@@ -116,7 +119,7 @@ export class HudOverlay {
               ${iconSvg('eye', 16)}<em class="mini-badge hidden" data-viewers-count>0</em>
             </button>
             <button type="button" class="hud-icon-btn hud-icon-sm" data-howto aria-label="How to play" title="How to play">${iconSvg('help', 16)}</button>
-            <button type="button" class="hud-icon-btn" data-mute aria-label="Toggle audio">${iconSvg('soundOn', 20)}</button>
+            <button type="button" class="hud-icon-btn" data-mute aria-label="Mute sound" aria-pressed="false">${iconSvg('soundOn', 20)}</button>
             <button type="button" class="hud-icon-btn" data-map aria-label="Station map">${iconSvg('map', 20)}</button>
             <button type="button" class="hud-icon-btn" data-settings aria-label="Settings">${iconSvg('settings', 20)}</button>
           </div>
@@ -131,7 +134,7 @@ export class HudOverlay {
         <span class="radar-tag">MAP</span>
       </button>
 
-      <div class="hint-toast hidden" data-hint></div>
+      <div class="hint-toast hidden" data-hint role="status" aria-live="polite"></div>
 
       <div class="float-stick hidden" data-float-stick aria-hidden="true">
         <div class="float-stick-knob" data-float-knob></div>
@@ -476,6 +479,8 @@ export class HudOverlay {
     if (this.muted === muted) return;
     this.muted = muted;
     this.btnMute.innerHTML = iconSvg(muted ? 'soundOff' : 'soundOn', 20);
+    this.btnMute.setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
+    this.btnMute.setAttribute('aria-pressed', String(muted));
   }
 
   update(
@@ -487,7 +492,7 @@ export class HudOverlay {
     trackedTaskId: string | null = null
   ): void {
     if (!local) return;
-    const followName = followed?.name;
+    const followName = followed?.f4tId ? 'WATCH' : followed?.name;
     const activePlayers = engine.players.filter((p) => p.inMatch !== false);
     const viewerCount = engine.players.filter((p) => p.inMatch === false).length;
     const aliveCount = activePlayers.filter((p) => p.alive).length;
@@ -590,7 +595,7 @@ export class HudOverlay {
             })
             .join('');
       } else {
-        this.taskListEl.innerHTML = local.tasks
+        this.taskListEl.innerHTML = '<li class="task-imp-note">Tap a task to track</li>' + local.tasks
           .map((t) => {
             const room = getRoomById(t.roomId)?.name ?? '';
             const isTracked = !t.completed && trackedTaskId === t.stationId;
@@ -621,6 +626,10 @@ export class HudOverlay {
               : avail.useTarget?.kind === 'task'
                 ? 'TASK'
                 : 'USE';
+      this.btnUse.setAttribute('aria-label', avail.useTarget?.kind === 'task' ? `Use task: ${avail.useTarget.station.label}` :
+        avail.useTarget?.kind === 'sabotageFix' ? `Repair ${avail.useTarget.sabotage.label}` :
+          avail.useTarget?.kind === 'emergency' ? 'Call emergency meeting' :
+            avail.useTarget?.kind === 'console' ? `Use ${avail.useTarget.consoleDef.label}` : 'Use');
     }
 
     const canReport = !isSpectator && Boolean(avail.reportTarget);
@@ -688,14 +697,14 @@ export class HudOverlay {
       const targets = engine.players.filter((p) => p.alive && !p.isLocal);
       const morphKey = local.morphTimer > 0
         ? 'MORPHED'
-        : `0:${targets.map((p) => `${p.id}:${p.name}`).join('|')}`;
+        : `0:${targets.map((p) => `${p.id}:${p.f4tId ?? p.name}:${p.suitIndex}`).join('|')}`;
       if (morphKey !== this.lastMorphKey) {
         this.lastMorphKey = morphKey;
         if (local.morphTimer > 0) {
           this.morphMenu.innerHTML = `<button type="button" class="sab-choice" data-morph-id="NONE"><span>UNMORPH</span></button>`;
         } else {
           this.morphMenu.innerHTML = targets
-            .map((p) => `<button type="button" class="sab-choice" data-morph-id="${escapeHtml(p.id)}"><span>${escapeHtml(p.name)}</span></button>`)
+            .map((p) => `<button type="button" class="sab-choice" data-morph-id="${escapeHtml(p.id)}">${suitPortraitSvg(p.suitIndex, 16, p.visorTint, p.hat)}${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '92px', height: '16px', fontSize: '12px', color: '#f8fafc' }) : `<span>${escapeHtml(p.name)}</span>`}</button>`)
             .join('');
         }
       }
@@ -807,18 +816,25 @@ export class HudOverlay {
     const elapsed = performance.now() - this.hintStartTime;
     const isTouch = window.matchMedia('(pointer: coarse)').matches;
     let hintText = '';
-    if (!hints.moved && elapsed > 400) {
+    if (local.alive) this.wasAlive = true;
+    else if (this.wasAlive && !isSpectator) {
+      this.wasAlive = false;
+      this.ghostHintUntil = performance.now() + 9000;
+    }
+    if (!local.alive && !isSpectator && performance.now() < this.ghostHintUntil) {
+      hintText = isImp ? 'Ghost: walk through walls · sabotage · ghost chat is private' : 'Ghost: walk through walls · finish tasks · ghost chat is private';
+    } else if (!hints.moved && elapsed > 400) {
       hintText = isTouch
         ? this.joystickEnabled
           ? 'Drag the bottom-left joystick to move'
-          : 'Touch and drag anywhere to move'
-        : 'Move with WASD or Arrow keys';
+          : 'Drag on the floor to move'
+        : 'WASD to move · E to use';
     } else if (avail.reportTarget && local.alive) {
       hintText = isTouch ? 'Tap REPORT to call a meeting' : 'Press R or tap REPORT to call a meeting';
     } else if (!hints.interacted && local.role === 'IMPOSTOR' && local.alive && avail.eliminateTarget) {
       hintText = isTouch ? 'Tap TAG when alone with a crewmate' : 'Press Q or tap TAG when alone with a crewmate';
     } else if (!followed && avail.useTarget?.kind === 'task') {
-      hintText = isTouch ? `Tap TASK · ${avail.useTarget.station.label}` : `E / Space · ${avail.useTarget.station.label}`;
+      hintText = isTouch ? `Tap TASK · ${avail.useTarget.station.label}` : `Press E to use · ${avail.useTarget.station.label}`;
     } else if (avail.useTarget?.kind === 'sabotageFix') {
       hintText = isTouch ? 'Tap FIX to repair sabotage' : 'Press E / Space to repair sabotage';
     } else if (!hints.interacted && avail.useTarget) {
@@ -830,10 +846,15 @@ export class HudOverlay {
       hintText = local.role === 'IMPOSTOR'
         ? 'Ghost: float through walls and use SABOTAGE'
         : 'Ghost: float through walls to finish tasks';
+    } else if (!isImp && local.role === 'CREW' && !avail.useTarget && local.tasks.some((task) => {
+      const station = getStationById(task.stationId);
+      return !task.completed && station && Math.hypot(station.x - local.x, station.y - local.y) < 200;
+    })) {
+      hintText = 'Move closer to use';
     } else if (!isImp && !hints.interacted && !engine.sabotage && elapsed < 9000 && hints.moved) {
       hintText = isTouch ? 'Open the map to find your tasks' : 'Press M to find your tasks on the map';
     }
-    this.hintBanner.textContent = hintText;
+    if (this.hintBanner.textContent !== hintText) this.hintBanner.textContent = hintText;
     this.hintBanner.classList.toggle('hidden', !hintText);
   }
 
@@ -873,6 +894,7 @@ export class HudOverlay {
     ctx.fill();
 
     for (const c of CONSOLES) {
+      if (c.kind === 'security' && !engine.settings.enableCameras) continue;
       ctx.fillStyle = c.kind === 'security' ? '#38bdf8' : '#a78bfa';
       ctx.fillRect(c.x * sx - 2, c.y * sy - 2, 4, 4);
     }

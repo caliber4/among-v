@@ -47,7 +47,7 @@ const BASE_SPEED = 240;
 const BOT_NAMES = ['Nova', 'Orin', 'Vega', 'Kestrel', 'Luma', 'Taro', 'Sora', 'Miro', 'Juno', 'Aero'];
 const VALID_VISORS = new Set(['sky', 'gold', 'rose', 'mint', 'violet']);
 const VALID_BADGES = new Set(['solid', 'outline', 'glow']);
-const VALID_HATS = new Set(['auto', 'none', 'antenna', 'crown', 'sprout', 'cap', 'halo', 'beanie']);
+const VALID_HATS = new Set(['auto', 'none', 'antenna', 'crown', 'sprout', 'cap', 'halo', 'beanie', 'star', 'orbit', 'captain']);
 const VALID_CARDS = new Set(['ivory', 'stripes', 'stars', 'grid', 'hazard', 'circuit']);
 const CARD_LIST = ['ivory', 'stripes', 'stars', 'grid', 'hazard', 'circuit'];
 const VALID_ICONS = new Set(['question', 'check', 'cross', 'alert', 'eye', 'shield', 'arrow', 'bolt', 'search', 'heart']);
@@ -443,6 +443,7 @@ function defaultSettings() {
     tagDistance: 'medium',
     emergencyMeetings: 1,
     botBackfill: true,
+    enableCameras: false,
     enableMedic: false,
     enableEngineer: false,
     enableNoisemaker: false,
@@ -469,7 +470,7 @@ function sanitizeSettings(prev, patch = {}) {
   }
   if (['always', 'meetings', 'never'].includes(patch.taskBarUpdates)) next.taskBarUpdates = patch.taskBarUpdates;
   if (['short', 'medium', 'long'].includes(patch.tagDistance)) next.tagDistance = patch.tagDistance;
-  for (const k of ['visualTasks', 'confirmEjects', 'anonymousVotes', 'botBackfill', 'enableMedic', 'enableEngineer', 'enableNoisemaker', 'enableShapeshifter']) {
+  for (const k of ['visualTasks', 'confirmEjects', 'anonymousVotes', 'botBackfill', 'enableCameras', 'enableMedic', 'enableEngineer', 'enableNoisemaker', 'enableShapeshifter']) {
     if (typeof patch[k] === 'boolean') next[k] = patch[k];
   }
   return next;
@@ -901,7 +902,10 @@ function makeSnapshot(room, viewerId) {
     phaseEndsAt: room.phaseEndsAt,
     settings: room.settings,
     players,
-    bodies: room.bodies,
+    bodies: room.bodies.map((b) => ({
+      ...b,
+      killerLook: viewer && b.playerId === viewer.id ? b.killerLook : undefined,
+    })),
     noiseAlert: room.noiseAlert && now < room.noiseAlert.until ? room.noiseAlert : null,
     sabotage: room.sabotage,
     sabotageCooldown: Math.max(0, (room.sabotageCooldownUntil - now) / 1000),
@@ -1108,6 +1112,17 @@ function allAliveVoted(room) {
   return true;
 }
 
+function visibleHuntTargets(room, bot, now) {
+  const sight = 445 * room.settings.visionMultiplier;
+  const visible = [...room.players.values()].filter((p) => p.inMatch !== false && p.alive && !p.inVentId && p.role === 'CREW' &&
+    Math.hypot(p.x - bot.x, p.y - bot.y) <= sight && hasBotLineOfSight(bot.x, bot.y, p.x, p.y, room, now));
+  return visible.map((player) => ({
+    player,
+    witnesses: visible.filter((other) => other.id !== player.id && Math.hypot(other.x - player.x, other.y - player.y) < 300 && hasBotLineOfSight(other.x, other.y, player.x, player.y, room, now)).length,
+    distance: Math.hypot(player.x - bot.x, player.y - bot.y),
+  })).sort((a, b) => a.witnesses - b.witnesses || a.distance - b.distance).map((entry) => entry.player);
+}
+
 function tickRoomBots(room, now, dt) {
   if (room.sockets.size === 0) return;
   if (room.phase === 'PLAYING') {
@@ -1189,6 +1204,8 @@ function tickRoomBots(room, now, dt) {
           recordBotElimination(room, bot, victim, now, hasBotLineOfSight);
           bot.eliminateCooldownUntil = now + room.settings.eliminateCooldown * 1000;
           const isNoise = victim.subRole === 'NOISEMAKER';
+          const disguisedTarget = bot.disguisePlayerId ? room.players.get(bot.disguisePlayerId) : null;
+          const killerSrc = disguisedTarget || bot;
           room.bodies.push({
             id: `b-${victim.id}-${now}`,
             playerId: victim.id,
@@ -1200,6 +1217,11 @@ function tickRoomBots(room, now, dt) {
             spawnTime: now,
             scanned: false,
             noisemakerUntil: isNoise ? now + NOISEMAKER_ALERT_MS : undefined,
+            killerLook: {
+              suitIndex: killerSrc.suitIndex,
+              visorTint: killerSrc.visorTint ?? 'sky',
+              hat: killerSrc.hat ?? 'auto',
+            },
           });
           if (isNoise) {
             room.noiseAlert = { x: victim.x, y: victim.y, roomName: getRoomAt(victim.x, victim.y).name, until: now + NOISEMAKER_ALERT_MS };
@@ -1259,14 +1281,9 @@ function tickRoomBots(room, now, dt) {
 
       if (bot.role === 'IMPOSTOR' && bot.eliminateCooldownUntil - now <= 4000 && now >= (bot.botHuntAt || 0)) {
         bot.botHuntAt = now + 2500;
-        const crew = [...room.players.values()].filter((p) => p.alive && !p.inVentId && p.role === 'CREW');
-        const targets = crew.map((p) => ({
-          player: p,
-          witnesses: crew.filter((other) => other.id !== p.id && Math.hypot(other.x - p.x, other.y - p.y) < 300 && hasBotLineOfSight(other.x, other.y, p.x, p.y, room, now)).length,
-          distance: Math.hypot(p.x - bot.x, p.y - bot.y),
-        })).sort((a, b) => a.witnesses - b.witnesses || a.distance - b.distance);
+        const targets = visibleHuntTargets(room, bot, now);
         if (targets[0]) {
-          bot.botTarget = { x: targets[0].player.x, y: targets[0].player.y, kind: 'wander' };
+          bot.botTarget = { x: targets[0].x, y: targets[0].y, kind: 'wander' };
           bot.botPath = findPathServer(bot.x, bot.y, bot.botTarget.x, bot.botTarget.y);
           bot.botActionUntil = 0;
           bot.botWaitUntil = 0;
@@ -1298,9 +1315,8 @@ function tickRoomBots(room, now, dt) {
           }
         } else if (room.noiseAlert && now < room.noiseAlert.until && bot.role === 'CREW') {
           bot.botTarget = { x: room.noiseAlert.x, y: room.noiseAlert.y, kind: 'alert' };
-        } else if (bot.role === 'IMPOSTOR' && bot.eliminateCooldownUntil - now <= 4000 && Math.random() < 0.6) {
-          const crew = [...room.players.values()].filter((p) => p.alive && !p.inVentId && p.role === 'CREW');
-          const target = crew[Math.floor(Math.random() * crew.length)];
+        } else if (bot.role === 'IMPOSTOR' && bot.eliminateCooldownUntil - now <= 4000 && Math.random() < 0.6 && visibleHuntTargets(room, bot, now).length > 0) {
+          const target = visibleHuntTargets(room, bot, now)[0];
           if (target) bot.botTarget = { x: target.x, y: target.y, kind: 'wander' };
         } else {
           const pending = (bot.tasks || []).filter((t) => !t.completed);
@@ -1471,7 +1487,7 @@ wss.on('connection', (ws) => {
   let windowStart = Date.now();
   let msgCount = 0;
 
-  function leaveCurrentRoom(socket) {
+  function leaveCurrentRoom(socket, isExplicitLeave = false) {
     if (!currentRoom || !playerId) return;
     if (currentRoom.sockets.get(playerId) !== socket) {
       currentRoom = null;
@@ -1484,8 +1500,33 @@ wss.on('connection', (ws) => {
     playerId = null;
     room.sockets.delete(pid);
     room.camViewers?.delete(pid);
+    if (!room.disconnectTimers) room.disconnectTimers = new Map();
     if (room.phase === 'LOBBY') {
-      room.players.delete(pid);
+      if (isExplicitLeave) {
+        const oldTimer = room.disconnectTimers.get(pid);
+        if (oldTimer) {
+          clearTimeout(oldTimer);
+          room.disconnectTimers.delete(pid);
+        }
+        room.players.delete(pid);
+      } else {
+        const p = room.players.get(pid);
+        if (p) {
+          p.connected = false;
+          const oldTimer = room.disconnectTimers.get(pid);
+          if (oldTimer) clearTimeout(oldTimer);
+          const timer = setTimeout(() => {
+            room.disconnectTimers?.delete(pid);
+            const cur = room.players.get(pid);
+            if (cur && !cur.connected && room.phase === 'LOBBY' && !room.sockets.has(pid)) {
+              room.players.delete(pid);
+              if (room.sockets.size > 0) broadcast(room);
+            }
+          }, 20000);
+          timer.unref?.();
+          room.disconnectTimers.set(pid, timer);
+        }
+      }
     } else {
       const p = room.players.get(pid);
       if (p) {
@@ -1624,6 +1665,11 @@ wss.on('connection', (ws) => {
       if (msg.token) {
         for (const p of room.players.values()) {
           if (p.token && p.token === msg.token) {
+            const heldTimer = room.disconnectTimers?.get(p.id);
+            if (heldTimer) {
+              clearTimeout(heldTimer);
+              room.disconnectTimers.delete(p.id);
+            }
             p.connected = true;
             p.isBot = false;
             playerId = p.id;
@@ -1699,7 +1745,7 @@ wss.on('connection', (ws) => {
     if (!player) return;
 
     if (msg.type === 'leave_room') {
-      leaveCurrentRoom(ws);
+      leaveCurrentRoom(ws, true);
       return;
     }
 
@@ -1906,7 +1952,10 @@ wss.on('connection', (ws) => {
       const task = (player.tasks || []).find((t) => t.stationId === stationId && !t.completed);
       if (!task) return;
       const st = TASK_STATIONS.find((s) => s.id === stationId);
-      if (st && Math.hypot(st.x - player.x, st.y - player.y) > 190) return;
+      if (!st || Math.hypot(st.x - player.x, st.y - player.y) > 190 || (player.alive && !hasBotLineOfSight(player.x, player.y, st.x, st.y, currentRoom, now))) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Task not completed. Move closer and try again.' }));
+        return;
+      }
       task.completed = true;
       if (player.alive && currentRoom.settings.visualTasks && VISUAL_TASK_IDS.has(stationId)) {
         player.visualTaskUntil = now + 2600;
@@ -1925,6 +1974,8 @@ wss.on('connection', (ws) => {
           player.eliminateCooldownUntil = now + currentRoom.settings.eliminateCooldown * 1000;
           const isNoise = victim.subRole === 'NOISEMAKER';
           const rm = getRoomAt(victim.x, victim.y);
+          const disguisedTarget = player.disguisePlayerId ? currentRoom.players.get(player.disguisePlayerId) : null;
+          const killerSrc = disguisedTarget || player;
           currentRoom.bodies.push({
             id: `b-${victim.id}-${now}`,
             playerId: victim.id,
@@ -1936,6 +1987,11 @@ wss.on('connection', (ws) => {
             spawnTime: now,
             scanned: false,
             noisemakerUntil: isNoise ? now + NOISEMAKER_ALERT_MS : undefined,
+            killerLook: {
+              suitIndex: killerSrc.suitIndex,
+              visorTint: killerSrc.visorTint ?? 'sky',
+              hat: killerSrc.hat ?? 'auto',
+            },
           });
           if (isNoise) {
             currentRoom.noiseAlert = {
@@ -1983,7 +2039,10 @@ wss.on('connection', (ws) => {
       const isNodeB = msg.node === 'B' && currentRoom.sabotage.fixBX !== undefined;
       const fx = isNodeB ? currentRoom.sabotage.fixBX : currentRoom.sabotage.fixX;
       const fy = isNodeB ? currentRoom.sabotage.fixBY : currentRoom.sabotage.fixY;
-      if (Math.hypot(player.x - fx, player.y - fy) > 195 || !hasBotLineOfSight(player.x, player.y, fx, fy, currentRoom, now)) return;
+      if (Math.hypot(player.x - fx, player.y - fy) > 195 || !hasBotLineOfSight(player.x, player.y, fx, fy, currentRoom, now)) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Repair not completed. Move closer and try again.' }));
+        return;
+      }
       if (isNodeB) currentRoom.sabotage.fixedB = true;
       else currentRoom.sabotage.fixedA = true;
       if (currentRoom.sabotage.fixedA && currentRoom.sabotage.fixedB) {
@@ -2052,7 +2111,7 @@ wss.on('connection', (ws) => {
       if (body && Math.hypot(body.x - player.x, body.y - player.y) <= 220 && hasBotLineOfSight(player.x, player.y, body.x, body.y, currentRoom, now)) {
         startMeeting(currentRoom, player, 'body', body);
       }
-    } else if (msg.type === 'watch_cams' && player.inMatch !== false && currentRoom.phase === 'PLAYING' && player.alive && !player.inVentId) {
+    } else if (msg.type === 'watch_cams' && currentRoom.settings.enableCameras && player.inMatch !== false && currentRoom.phase === 'PLAYING' && player.alive && !player.inVentId) {
       if (!currentRoom.camViewers) currentRoom.camViewers = new Set();
       const prev = currentRoom.camViewers.size;
       if (msg.active) currentRoom.camViewers.add(playerId);
@@ -2113,7 +2172,7 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    leaveCurrentRoom(ws);
+    leaveCurrentRoom(ws, false);
   });
 });
 
@@ -2250,4 +2309,4 @@ if (process.env.AMONG_V_TEST_MODE !== '1') {
   });
 }
 
-export const serverTestApi = { defaultSettings, backfillBots, assignRoles, startMeeting, tickRoomBots, hasBotLineOfSight, isPointInFloor, markVentAnimation, makeSnapshot };
+export const serverTestApi = { defaultSettings, backfillBots, assignRoles, startMeeting, tickRoomBots, visibleHuntTargets, hasBotLineOfSight, isPointInFloor, markVentAnimation, makeSnapshot };

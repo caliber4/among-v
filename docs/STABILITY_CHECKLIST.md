@@ -42,4 +42,5 @@
 - [x] Full FSM phase timer sweep (`ROLE_REVEAL`, `MEETING_BANNER`, `MEETING`, `VOTING`, `VOTE_REVEAL`, `EJECTION`, `RESULTS`).
 - [x] Classic rules server enforcement (tag distance validation, Ghost Impostor sabotage, dual-node CORE/COMMS/Lights sabotage, `vote` tally resolution, `impostorsRemaining` confirm).
 - [x] Online anti-desync: client disables local bot AI & win checks when connected; server enforces wall/sealed-door collision, `fix_sabotage` proximity, BFS corridor bot pathing, live ping RTT, and `GET /health` check.
-- [x] Auto host migration on leave/disconnect + automatic 3-retry WebSocket reconnect with `sessionStorage` token.
+- [x] Auto host migration on leave/disconnect, 6-retry (~30s) WebSocket reconnect with `sessionStorage` token, and 20s lobby seat-hold grace window on unexpected drops.
+- [x] Free4Talk host-only `sessionStorage` match backup (90s TTL) + 15s grace period when a new host is promoted mid-match.

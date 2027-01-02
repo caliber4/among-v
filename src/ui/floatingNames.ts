@@ -7,6 +7,7 @@ export interface FloatingNameLabel {
   screenY: number;
   isAllyImp: boolean;
   ghost: boolean;
+  dc?: boolean;
   suitLabel?: string;
 }
 
@@ -45,7 +46,7 @@ export class FloatingNamesOverlay {
     for (let i = 0; i < labels.length; i++) {
       const lbl = labels[i];
       this.seen.add(lbl.key);
-      const sig = `${lbl.f4tId}:${lbl.isAllyImp ? 1 : 0}:${lbl.suitLabel ?? ''}`;
+      const sig = `${lbl.f4tId}:${lbl.isAllyImp ? 1 : 0}:${lbl.dc ? 1 : 0}`;
       let entry = this.entries.get(lbl.key);
       if (!entry) {
         const el = document.createElement('div');
@@ -65,8 +66,7 @@ export class FloatingNamesOverlay {
           textAlign: 'center',
           lineHeight: '18px',
         });
-        const colorTag = lbl.suitLabel ? `<span class="f4t-suit-tag">[${lbl.suitLabel}]</span>` : '';
-        entry.el.innerHTML = `${iframe}${colorTag}`;
+        entry.el.innerHTML = lbl.dc ? `${iframe}<em class="dc-mini">DC</em>` : iframe;
       }
       entry.el.style.display = 'flex';
       entry.el.style.opacity = lbl.ghost ? '0.82' : '1';

@@ -20,7 +20,7 @@ export type TagDistanceMode = 'short' | 'medium' | 'long';
 
 export type VisorTint = 'sky' | 'gold' | 'rose' | 'mint' | 'violet';
 export type BadgeStyle = 'solid' | 'outline' | 'glow';
-export type HatId = 'auto' | 'none' | 'antenna' | 'crown' | 'sprout' | 'cap' | 'halo' | 'beanie';
+export type HatId = 'auto' | 'none' | 'antenna' | 'crown' | 'sprout' | 'cap' | 'halo' | 'beanie' | 'star' | 'orbit' | 'captain';
 export type CardStyle = 'ivory' | 'stripes' | 'stars' | 'grid' | 'hazard' | 'circuit';
 
 export interface CareerStats {
@@ -41,6 +41,9 @@ export const HAT_OPTIONS: ReadonlyArray<{ id: HatId; label: string }> = [
   { id: 'halo', label: 'HALO' },
   { id: 'antenna', label: 'PING' },
   { id: 'beanie', label: 'KNIT' },
+  { id: 'star', label: 'STAR' },
+  { id: 'orbit', label: 'ORBIT' },
+  { id: 'captain', label: 'CAPTAIN' },
 ];
 
 export const CARD_STYLES: ReadonlyArray<{ id: CardStyle; label: string }> = [
@@ -138,6 +141,7 @@ export interface GameSettings {
   tagDistance: TagDistanceMode;
   emergencyMeetings: number;  // 0..3
   botBackfill: boolean;       // Fill empty seats with AI bots
+  enableCameras: boolean;     // Optional Security Cameras (default off)
   enableMedic: boolean;       // Optional Crew role
   enableEngineer: boolean;    // Optional Crew role (max vent timer + cooldown)
   enableNoisemaker: boolean;  // Optional Crew role (alert beacon on down)
@@ -161,6 +165,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   tagDistance: 'medium',
   emergencyMeetings: 1,
   botBackfill: true,
+  enableCameras: false,
   enableMedic: false,
   enableEngineer: false,
   enableNoisemaker: false,
@@ -354,9 +359,16 @@ export interface Player {
   trailTimer: number;
 }
 
+export interface KillerVisual {
+  suitIndex: number;
+  visorTint: VisorTint;
+  hat?: HatId;
+}
+
 export interface DownedBody {
   id: string;
   playerId: string;
+  f4tId?: string;
   suitIndex: number;
   name: string;
   x: number;
@@ -365,6 +377,7 @@ export interface DownedBody {
   spawnTime: number;
   scanned: boolean;
   noisemakerUntil?: number; // Pulsing alert beacon timestamp
+  killerLook?: KillerVisual;
 }
 
 export interface NoiseAlert {
@@ -374,6 +387,11 @@ export interface NoiseAlert {
   until: number;
 }
 
+export interface ChatNameRef {
+  name: string;
+  f4tId: string;
+}
+
 export interface ChatMessage {
   id: string;
   senderId: string;
@@ -381,6 +399,7 @@ export interface ChatMessage {
   senderName: string;
   suitIndex: number;
   text: string;
+  nameRefs?: ChatNameRef[];
   iconId?: QuickIconId;
   timestamp: number;
   system?: boolean;
@@ -408,8 +427,10 @@ export interface QuickPhrase {
 
 export interface MeetingState {
   callerId: string;
+  callerF4tId?: string;
   reason: 'emergency' | 'body';
   bodyId?: string;
+  bodyF4tId?: string;
   bodySuitIndex?: number;
   bodyName?: string;
   bodyRoomName?: string;
@@ -420,6 +441,7 @@ export interface MeetingState {
 
 export interface EjectionState {
   ejectedId: string | null;
+  ejectedF4tId?: string | null;
   ejectedName: string | null;
   ejectedSuitIndex: number | null;
   ejectedVisorTint?: VisorTint | null;

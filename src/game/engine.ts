@@ -3,6 +3,7 @@ import {
   ActiveSabotage,
   BadgeStyle,
   ChatMessage,
+  ChatNameRef,
   DoorState,
   DownedBody,
   EjectionState,
@@ -890,13 +891,13 @@ export class GameEngine {
     if (this.sabotage && !player.inVentId) {
       if (!this.sabotage.fixedA) {
         const dA = Math.hypot(this.sabotage.fixX - player.x, this.sabotage.fixY - player.y);
-        if (dA < INTERACT_RADIUS + 20) {
+        if (dA < INTERACT_RADIUS + 20 && hasLineOfSight(player.x, player.y, this.sabotage.fixX, this.sabotage.fixY, this.doors)) {
           useTarget = { kind: 'sabotageFix', sabotage: this.sabotage, node: 'A' };
         }
       }
       if (!useTarget && this.sabotage.fixBX !== undefined && this.sabotage.fixBY !== undefined && !this.sabotage.fixedB) {
         const dB = Math.hypot(this.sabotage.fixBX - player.x, this.sabotage.fixBY - player.y);
-        if (dB < INTERACT_RADIUS + 20) {
+        if (dB < INTERACT_RADIUS + 20 && hasLineOfSight(player.x, player.y, this.sabotage.fixBX, this.sabotage.fixBY, this.doors)) {
           useTarget = { kind: 'sabotageFix', sabotage: this.sabotage, node: 'B' };
         }
       }
@@ -910,10 +911,11 @@ export class GameEngine {
       }
     }
 
-    // Security cameras / Admin sensor consoles
+    // Security cameras (optional) / Admin sensor consoles
     if (!useTarget && !player.inVentId) {
       for (const c of CONSOLES) {
-        if (Math.hypot(c.x - player.x, c.y - player.y) < INTERACT_RADIUS - 8) {
+        if (c.kind === 'security' && !this.settings.enableCameras) continue;
+        if (Math.hypot(c.x - player.x, c.y - player.y) < INTERACT_RADIUS - 8 && hasLineOfSight(player.x, player.y, c.x, c.y, this.doors)) {
           useTarget = { kind: 'console', consoleDef: c };
           break;
         }
@@ -928,7 +930,7 @@ export class GameEngine {
         const station = getStationById(task.stationId);
         if (!station) continue;
         const d = Math.hypot(station.x - player.x, station.y - player.y);
-        if (d < bestDist) {
+        if (d < bestDist && hasLineOfSight(player.x, player.y, station.x, station.y, this.doors)) {
           bestDist = d;
           useTarget = { kind: 'task', task, station };
         }
@@ -1051,9 +1053,14 @@ export class GameEngine {
     const room = getRoomAt(victim.x, victim.y);
     const now = performance.now();
     const isNoise = victim.subRole === 'NOISEMAKER';
+    const disguisedTarget = killer.disguisePlayerId
+      ? this.players.find((o) => o.id === killer.disguisePlayerId)
+      : undefined;
+    const killerSrc = disguisedTarget ?? killer.disguiseLook ?? killer;
     this.bodies.push({
       id: `body-${victim.id}-${Date.now()}`,
       playerId: victim.id,
+      f4tId: victim.f4tId,
       suitIndex: victim.suitIndex,
       name: victim.name,
       x: victim.x,
@@ -1062,6 +1069,11 @@ export class GameEngine {
       spawnTime: now,
       scanned: false,
       noisemakerUntil: isNoise ? now + NOISEMAKER_ALERT_MS : undefined,
+      killerLook: {
+        suitIndex: killerSrc.suitIndex,
+        visorTint: killerSrc.visorTint,
+        hat: killerSrc.hat,
+      },
     });
 
     if (isNoise) {
@@ -1263,10 +1275,18 @@ export class GameEngine {
         ? `${caller.name} found ${body.name} in ${room?.name ?? 'CORRIDOR'}.`
         : `${caller.name} called an emergency meeting.`;
 
+    const sysNameRefs: ChatNameRef[] = [];
+    if (caller.f4tId) sysNameRefs.push({ name: caller.name, f4tId: caller.f4tId });
+    if (reason === 'body' && body?.f4tId && !sysNameRefs.some((r) => r.f4tId === body.f4tId)) {
+      sysNameRefs.push({ name: body.name, f4tId: body.f4tId });
+    }
+
     this.meeting = {
       callerId: caller.id,
+      callerF4tId: caller.f4tId,
       reason,
       bodyId: body?.id,
+      bodyF4tId: body?.f4tId,
       bodySuitIndex: body?.suitIndex,
       bodyName: body?.name,
       bodyRoomName: room?.name ?? 'CORRIDOR',
@@ -1278,6 +1298,7 @@ export class GameEngine {
           senderName: 'STATION',
           suitIndex: -1,
           text: firstText,
+          nameRefs: sysNameRefs.length > 0 ? sysNameRefs : undefined,
           timestamp: now,
           system: true,
           channel: 'all',
@@ -1335,7 +1356,8 @@ export class GameEngine {
     sender: Player,
     text: string,
     iconId?: QuickIconId,
-    channel?: 'all' | 'ghost'
+    channel?: 'all' | 'ghost',
+    nameRefs?: ChatNameRef[]
   ): ChatMessage | null {
     if (!this.meeting) return null;
     const clean = text.trim().slice(0, 120);
@@ -1348,6 +1370,7 @@ export class GameEngine {
       senderName: sender.name,
       suitIndex: sender.suitIndex,
       text: clean,
+      nameRefs: nameRefs && nameRefs.length > 0 ? nameRefs : undefined,
       iconId,
       timestamp: performance.now(),
       channel: resolvedChannel,
@@ -1444,6 +1467,7 @@ export class GameEngine {
     const impostorsRemaining = this.players.filter((p) => p.alive && p.role === 'IMPOSTOR').length;
     this.ejection = {
       ejectedId: target.id,
+      ejectedF4tId: target.f4tId ?? null,
       ejectedName: target.name,
       ejectedSuitIndex: target.suitIndex,
       ejectedVisorTint: target.visorTint,

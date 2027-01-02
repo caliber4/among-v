@@ -11,9 +11,13 @@
     "typecheck": "tsc --noEmit",
     "server": "node server/index.mjs",
     "test:soak": "node scripts/soak-test.mjs",
+    "test:mobile": "node scripts/mobile-touch-test.mjs",
     "test:deduction": "node scripts/run-deduction-tests.mjs",
     "test:balance": "node scripts/server-simulation.mjs 200 && node scripts/run-deduction-tests.mjs scripts/offline-simulation.mjs",
     "test:visibility": "node scripts/server-visibility-test.mjs",
+    "test:map": "node scripts/run-deduction-tests.mjs scripts/map-routes-test.mjs",
+    "test:rewards": "node scripts/run-deduction-tests.mjs scripts/rewards-test.mjs",
+    "test:free4talk": "node scripts/free4talk-room-test.mjs",
     "test:online": "node scripts/server-integration-test.mjs"
   },
   "dependencies": {
@@ -21,6 +25,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.25.12",
+    "playwright": "^1.66.1",
     "typescript": "^5.7.2",
     "vite": "^6.0.3"
   }

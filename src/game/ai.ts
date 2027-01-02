@@ -16,6 +16,7 @@ interface BotMemory {
   fixNode: 'A' | 'B' | null;
   repathTimer: number;
   huntTimer: number;
+  riskyKillCheckAt: number;
   suspicion: Map<string, number>;
   trust: Map<string, number>;
   seenNearBody: Map<string, Map<string, number>>;
@@ -42,6 +43,18 @@ function clampSuspicion(v: number): number {
   return Math.max(SUSPICION_MIN, Math.min(SUSPICION_MAX, v));
 }
 
+/** Only use crew and witnesses the impostor can currently see. */
+export function visibleHuntTargets(bot: Player, engine: GameEngine): Player[] {
+  const sight = 445 * engine.settings.visionMultiplier;
+  const visible = engine.players.filter((p) => p.inMatch !== false && p.alive && !p.inVentId && p.role === 'CREW' &&
+    Math.hypot(p.x - bot.x, p.y - bot.y) <= sight && hasLineOfSight(bot.x, bot.y, p.x, p.y, engine.doors));
+  return visible.map((player) => ({
+    player,
+    witnesses: visible.filter((other) => other.id !== player.id && Math.hypot(other.x - player.x, other.y - player.y) < 300 && hasLineOfSight(other.x, other.y, player.x, player.y, engine.doors)).length,
+    distance: Math.hypot(player.x - bot.x, player.y - bot.y),
+  })).sort((a, b) => a.witnesses - b.witnesses || a.distance - b.distance).map((entry) => entry.player);
+}
+
 /**
  * Smart deduction AI for Crewmates and Impostors.
  * Tracks exact room sighting timestamps, buddy trust pairs, visual-task clearances,
@@ -63,6 +76,7 @@ export class BotAIController {
       mem.sawVenting.clear();
       mem.sawElimination.clear();
       mem.lastSawPlayer.clear();
+      mem.riskyKillCheckAt = 0;
       for (const [id, score] of mem.suspicion) mem.suspicion.set(id, score * 0.1);
     }
   }
@@ -77,6 +91,7 @@ export class BotAIController {
         fixNode: null,
         repathTimer: 0,
         huntTimer: 0,
+        riskyKillCheckAt: 0,
         suspicion: new Map(),
         trust: new Map(),
         seenNearBody: new Map(),
@@ -122,7 +137,9 @@ export class BotAIController {
     for (const witness of engine.players) {
       if (!witness.isBot || !witness.alive || witness.inVentId || witness.role !== 'CREW' || witness.id === killer.id || witness.id === apparentId) continue;
       if (Math.hypot(witness.x - victim.x, witness.y - victim.y) > vision ||
-          !hasLineOfSight(witness.x, witness.y, victim.x, victim.y, engine.doors)) continue;
+          Math.hypot(witness.x - killer.x, witness.y - killer.y) > vision ||
+          !hasLineOfSight(witness.x, witness.y, victim.x, victim.y, engine.doors) ||
+          !hasLineOfSight(witness.x, witness.y, killer.x, killer.y, engine.doors)) continue;
       const mem = this.getMem(witness.id);
       mem.sawElimination.add(apparentId);
       mem.suspicion.set(apparentId, SUSPICION_MAX);
@@ -224,21 +241,19 @@ export class BotAIController {
       if (bot.role === 'IMPOSTOR') {
         mem.huntTimer -= dt;
         if (bot.eliminateCooldown <= 4 && mem.huntTimer <= 0) {
-          mem.huntTimer = 2.5;
-          const crew = engine.players.filter((p) => p.alive && !p.inVentId && p.role === 'CREW');
-          const targets = crew.map((player) => ({
-            player,
-            witnesses: crew.filter((other) => other.id !== player.id && Math.hypot(other.x - player.x, other.y - player.y) < 300 && hasLineOfSight(other.x, other.y, player.x, player.y, engine.doors)).length,
-            distance: Math.hypot(player.x - bot.x, player.y - bot.y),
-          })).sort((a, b) => a.witnesses - b.witnesses || a.distance - b.distance);
+          mem.huntTimer = 0.9;
+          const targets = visibleHuntTargets(bot, engine);
           if (targets[0]) {
             mem.taskStationId = null;
             mem.actionTimer = 0;
-            mem.path = findPath(bot.x, bot.y, targets[0].player.x, targets[0].player.y);
+            mem.path = findPath(bot.x, bot.y, targets[0].x, targets[0].y);
             mem.repathTimer = 6;
           }
         }
       }
+
+      // A fake task is only a pose; an impostor can still react to a nearby opening.
+      if (bot.role === 'IMPOSTOR' && this.runImpostorTactics(bot, mem, engine)) continue;
 
       if (mem.actionTimer > 0) {
         mem.actionTimer -= dt;
@@ -254,11 +269,6 @@ export class BotAIController {
           mem.taskStationId = null;
         }
         continue;
-      }
-
-      if (bot.role === 'IMPOSTOR') {
-        const acted = this.runImpostorTactics(bot, mem, engine);
-        if (acted) continue;
       }
 
       mem.repathTimer -= dt;
@@ -406,8 +416,18 @@ export class BotAIController {
         const sight = (engine.sabotage?.id === 'lights' ? 200 : 350) * engine.settings.visionMultiplier;
         if (d < sight && hasLineOfSight(bot.x, bot.y, p.x, p.y, engine.doors)) witnesses++;
       }
-      if (witnesses === 0 || (witnesses === 1 && Math.random() < 0.12)) {
+      // When observed, dim the lights before looking for a safer opening.
+      if (witnesses > 0 && avail.canSabotageSystem && engine.triggerSabotage('lights')) return true;
+      const now = performance.now();
+      let takeRisk = false;
+      if (witnesses === 1 && now >= mem.riskyKillCheckAt) {
+        mem.riskyKillCheckAt = now + 2500;
+        takeRisk = Math.random() < 0.12;
+      }
+      if (witnesses === 0 || takeRisk) {
         engine.tryEliminate(bot, avail.eliminateTarget);
+        mem.taskStationId = null;
+        mem.actionTimer = 0;
         mem.huntTimer = 7;
         const nearVent = VENTS.find(
           (v) => Math.hypot(v.x - bot.x, v.y - bot.y) <= 90 && hasLineOfSight(bot.x, bot.y, v.x, v.y, engine.doors)
@@ -474,9 +494,9 @@ export class BotAIController {
         }
       }
     } else {
-      const aliveCrew = engine.players.filter((p) => p.alive && p.role === 'CREW');
-      if (bot.eliminateCooldown <= 4 && aliveCrew.length > 0 && Math.random() < 0.6) {
-        const target = aliveCrew[Math.floor(Math.random() * aliveCrew.length)];
+      const visibleCrew = visibleHuntTargets(bot, engine);
+      if (bot.eliminateCooldown <= 4 && visibleCrew.length > 0 && Math.random() < 0.6) {
+        const target = visibleCrew[0];
         mem.taskStationId = null;
         mem.path = findPath(bot.x, bot.y, target.x, target.y);
         return;
@@ -529,18 +549,20 @@ export class BotAIController {
     if (!meeting) return;
     const now = performance.now();
 
+    const refFor = (p: Player) => (p.f4tId ? [{ name: p.name, f4tId: p.f4tId }] : undefined);
+
     if (bot.role === 'CREW') {
       const killerId = Array.from(mem.sawElimination).find((id) => engine.players.some((p) => p.id === id && p.alive));
       const killer = engine.players.find((p) => p.id === killerId);
       if (killer) {
-        engine.addChatMessage(bot, `I saw ${killer.name} eliminate someone.`, 'alert');
+        engine.addChatMessage(bot, `I saw ${killer.name} eliminate someone.`, 'alert', undefined, refFor(killer));
         return;
       }
       if (mem.sawVenting.size > 0) {
         const targetId = Array.from(mem.sawVenting).find((id) => engine.players.some((p) => p.id === id && p.alive));
         const target = engine.players.find((p) => p.id === targetId);
         if (target) {
-          engine.addChatMessage(bot, `I saw ${target.name} use a vent.`, 'alert');
+          engine.addChatMessage(bot, `I saw ${target.name} use a vent.`, 'alert', undefined, refFor(target));
           return;
         }
       }
@@ -550,7 +572,7 @@ export class BotAIController {
         const target = engine.players.find((p) => p.id === targetId && p.alive);
         if (target) {
           const room = meeting.bodyRoomName ?? 'that hall';
-          engine.addChatMessage(bot, `I saw ${target.name} near the body in ${room}.`, 'eye');
+          engine.addChatMessage(bot, `I saw ${target.name} near the body in ${room}.`, 'eye', undefined, refFor(target));
           return;
         }
       }
@@ -558,7 +580,7 @@ export class BotAIController {
         const safeId = Array.from(mem.verifiedVisual).find((id) => engine.players.some((p) => p.id === id && p.alive));
         const safeP = engine.players.find((p) => p.id === safeId);
         if (safeP) {
-          engine.addChatMessage(bot, `I saw ${safeP.name} complete a visual task.`, 'shield');
+          engine.addChatMessage(bot, `I saw ${safeP.name} complete a visual task.`, 'shield', undefined, refFor(safeP));
           return;
         }
       }
@@ -579,7 +601,7 @@ export class BotAIController {
         const pick = sightings[0];
         const p = engine.players.find((pl) => pl.id === pick.id);
         if (p) {
-          engine.addChatMessage(bot, `Saw ${p.name} in ${pick.s.roomName} ${Math.max(2, pick.age)}s ago.`, 'search');
+          engine.addChatMessage(bot, `Saw ${p.name} in ${pick.s.roomName} ${Math.max(2, pick.age)}s ago.`, 'search', undefined, refFor(p));
           return;
         }
       }
@@ -603,7 +625,7 @@ export class BotAIController {
       const fakeRoom = ROOMS[Math.floor(Math.random() * ROOMS.length)].name;
       if (Math.random() < 0.38 && crew.length > 0) {
         const frame = crew[Math.floor(Math.random() * crew.length)];
-        engine.addChatMessage(bot, `${frame.name} was quiet near ${fakeRoom}.`, 'eye');
+        engine.addChatMessage(bot, `${frame.name} was quiet near ${fakeRoom}.`, 'eye', undefined, refFor(frame));
       } else {
         const usedTexts = new Set((engine.meeting?.messages ?? []).map((m) => m.text));
         const lines: Array<{ text: string; icon: QuickIconId }> = [

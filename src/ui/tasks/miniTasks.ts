@@ -68,7 +68,7 @@ function createWiresTask(container: HTMLElement, cb: MiniTaskCallbacks): MiniTas
   let downX = 0;
   let downY = 0;
   let dragMoved = false;
-  let lastDragEndAt = 0;
+  let lastDragEndAt = -Infinity;
   let dragX = 0;
   let dragY = 0;
   let done = false;

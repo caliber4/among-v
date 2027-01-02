@@ -3,7 +3,7 @@ import { recordBotVent, recordBotElimination, recordBotVisual, observeBots, prep
 
 process.env.AMONG_V_TEST_MODE = '1';
 const { advanceRoom, serverTestApi } = await import('../server/index.mjs');
-const { defaultSettings, backfillBots, assignRoles, hasBotLineOfSight, markVentAnimation, makeSnapshot, tickRoomBots } = serverTestApi;
+const { defaultSettings, backfillBots, assignRoles, hasBotLineOfSight, markVentAnimation, makeSnapshot, tickRoomBots, visibleHuntTargets } = serverTestApi;
 const count = Number(process.argv[2] || 100);
 const originalRandom = Math.random;
 const originalNow = Date.now;
@@ -37,6 +37,33 @@ function basicFixture() {
 
 try {
   seedRandom(917);
+  {
+    const { room, witness, suspect, victim, bots } = basicFixture();
+    witness.role = 'IMPOSTOR'; witness.x = 1000; witness.y = 500;
+    suspect.x = 1050; suspect.y = 500;
+    victim.x = 400; victim.y = 700;
+    bots[4].x = 1070; bots[4].y = 500; bots[4].inVentId = 'vent-test';
+    const targets = visibleHuntTargets(room, witness, clock);
+    assert.ok(targets.includes(suspect));
+    assert.ok(!targets.includes(victim));
+    assert.ok(!targets.includes(bots[4]));
+    console.log('PASS online impostor hunting uses visible living crew');
+  }
+  {
+    const { room, bots } = basicFixture();
+    const bot = bots[0];
+    for (const player of bots) {
+      player.isBot = player === bot;
+      if (player !== bot) { player.x = 400; player.y = 700; }
+    }
+    Object.assign(bot, { role: 'IMPOSTOR', subRole: 'STANDARD', x: 1000, y: 500, eliminateCooldownUntil: clock + 2000, botHuntAt: clock + 5000, botWaitUntil: 0, botTarget: null, botPath: [] });
+    Math.random = () => 0.3;
+    tickRoomBots(room, clock, 0.2);
+    assert.ok(bot.botTarget, 'An unseen target should fall back to a station rather than idle');
+    assert.ok(bot.botTarget.x !== 400 || bot.botTarget.y !== 700, 'Bot must not track hidden crew');
+    seedRandom(917);
+    console.log('PASS online impostor patrols rather than tracking hidden crew');
+  }
   {
     const { room, witness, suspect, victim } = basicFixture();
     suspect.role = 'IMPOSTOR';

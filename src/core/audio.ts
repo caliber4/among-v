@@ -355,12 +355,18 @@ export class SoundEngine {
     this.vibrate([20, 20, 35]);
   }
 
-  playEliminate(): void {
+  playEliminate(isVictim = false): void {
     const ok = this.playSample('elim', 0.9, 0.85);
     // Layer subtle sub-thump beneath metal impact for punch!
     this.tone(102, 36, 0.3, 'sine', ok ? 0.28 : 0.38, 0.01);
     if (!ok) this.tone(260, 56, 0.26, 'sawtooth', 0.34);
-    this.vibrate([60, 30, 80]);
+    if (isVictim) {
+      // Iconic sharp dissonant victim screech stinger
+      this.tone(920, 620, 0.28, 'sawtooth', 0.14, 0.0);
+      this.tone(977, 659, 0.3, 'triangle', 0.16, 0.02);
+      this.tone(140, 52, 0.34, 'sine', 0.22, 0.32);
+    }
+    this.vibrate(isVictim ? [80, 35, 110] : [60, 30, 80]);
   }
 
   playVent(): void {

@@ -103,6 +103,10 @@ export class StationConsolesOverlay {
     return this.mode !== null;
   }
 
+  get isSecurityOpen(): boolean {
+    return this.mode === 'security';
+  }
+
   open(kind: 'security' | 'admin'): void {
     if (this.mode === 'security' && kind !== 'security') {
       this.onClose();

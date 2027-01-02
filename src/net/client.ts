@@ -7,7 +7,8 @@ export interface NetClientCallbacks {
 }
 
 const TOKEN_STORAGE_KEY = 'starcrew_reconnect_token';
-const MAX_RETRIES = 3;
+const RETRY_DELAYS_MS = [1000, 2000, 4000, 6000, 8000, 9000];
+const MAX_RETRIES = RETRY_DELAYS_MS.length;
 
 /**
  * Authoritative WebSocket multiplayer client with room codes, heartbeat pings,
@@ -165,8 +166,9 @@ export class MultiplayerClient {
         this.cleanupTimers();
         this.ws = null;
         if (!this.intentionalClose && this.lastUrl && this.roomCode && this.retryCount < MAX_RETRIES) {
+          const delay = RETRY_DELAYS_MS[this.retryCount] ?? 6000;
           this.retryCount++;
-          const delay = 1200 * this.retryCount;
+          this.cb.onStatus(`Connection dropped. Reconnecting (${this.retryCount}/${MAX_RETRIES})...`);
           this.retryTimerId = window.setTimeout(() => {
             if (this.lastUrl && this.roomCode) {
               this.connect(

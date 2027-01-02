@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { BotAIController } from '../src/game/ai.ts';
+import { BotAIController, visibleHuntTargets } from '../src/game/ai.ts';
 import { GameEngine } from '../src/game/engine.ts';
 import { EffectsPool } from '../src/core/pools.ts';
 import { DEFAULT_SETTINGS } from '../src/types.ts';
@@ -26,6 +26,86 @@ function setup() {
 function observe(ai, witness, engine) { ai.observeWorld(witness, ai.getMem(witness.id), engine, 1 / 60); }
 function body(id, x, y) { return { id, playerId: id, suitIndex: 0, name: id, x, y, roomId: 'atrium', spawnTime: performance.now(), scanned: false }; }
 function vote(ai, witness, engine) { return ai.pickVoteTarget(witness, ai.getMem(witness.id), engine); }
+
+scenario('Impostor bots hunt only visible living crew', () => {
+  const { engine, witness, suspect, victim, other } = setup();
+  witness.role = 'IMPOSTOR'; witness.x = 1000; witness.y = 500;
+  suspect.x = 1050; suspect.y = 500;
+  victim.x = 400; victim.y = 700;
+  other.x = 1070; other.y = 500; other.inVentId = 'vent-test';
+  const targets = visibleHuntTargets(witness, engine);
+  assert.ok(targets.includes(suspect));
+  assert.ok(!targets.includes(victim));
+  assert.ok(!targets.includes(other));
+});
+scenario('Impostor destination selection does not track hidden or vented crew', () => {
+  const { ai, engine, witness } = setup();
+  witness.role = 'IMPOSTOR'; witness.eliminateCooldown = 0;
+  witness.x = 1000; witness.y = 500;
+  for (const player of engine.players) {
+    if (player !== witness) { player.x = 400; player.y = 700; }
+  }
+  const mem = ai.getMem(witness.id);
+  const random = Math.random;
+  try {
+    Math.random = () => 0;
+    ai.chooseDestination(witness, mem, engine);
+  } finally { Math.random = random; }
+  const destination = mem.path.at(-1);
+  assert.ok(destination && (destination.x !== 400 || destination.y !== 700), 'Bot navigated to an unseen player');
+});
+scenario('Risky kill decisions are not rerolled every frame', () => {
+  const { ai, engine, local, witness: bot, suspect } = setup();
+  bot.role = 'IMPOSTOR'; bot.x = 1000; bot.y = 500; bot.eliminateCooldown = 0;
+  local.x = 1040; local.y = 500;
+  suspect.x = 1080; suspect.y = 500;
+  for (const p of engine.players) if (![bot, local, suspect].includes(p)) { p.x = 400; p.y = 700; }
+  engine.sabotageCooldown = 100; engine.doorCooldown = 100;
+  const mem = ai.getMem(bot.id);
+  const random = Math.random, originalPerformance = globalThis.performance;
+  let calls = 0, now = 1000;
+  try {
+    Math.random = () => { calls++; return 0.99; };
+    Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => now } });
+    for (let i = 0; i < 60; i++) { now = 1000 + i * 1000 / 60; ai.runImpostorTactics(bot, mem, engine); }
+    assert.equal(calls, 1, 'One witness should cause at most one decision during the interval');
+    now = 3600; ai.runImpostorTactics(bot, mem, engine);
+    assert.equal(calls, 2);
+    assert.ok(local.alive);
+  } finally { Math.random = random; Object.defineProperty(globalThis, 'performance', { configurable: true, value: originalPerformance }); }
+});
+scenario('An impostor can take an isolated opportunity while faking a task', () => {
+  const { ai, engine, local, witness: bot } = setup();
+  for (const player of engine.players) { player.isBot = false; if (player !== local && player !== bot) { player.x = 400; player.y = 700; } }
+  bot.isBot = true; bot.role = 'IMPOSTOR'; bot.x = 1000; bot.y = 500; bot.eliminateCooldown = 0;
+  local.x = 1040; local.y = 500;
+  const mem = ai.getMem(bot.id);
+  mem.actionTimer = 5; mem.huntTimer = 5; mem.taskStationId = 'fake';
+  engine.sabotageCooldown = 100; engine.doorCooldown = 100;
+  ai.updatePlaying(engine, 1 / 60, () => {});
+  assert.equal(local.alive, false);
+  assert.equal(mem.taskStationId, null);
+});
+scenario('An observed impostor can use lights before risking an elimination', () => {
+  const { ai, engine, local, witness: bot, suspect } = setup();
+  bot.role = 'IMPOSTOR'; bot.x = 1000; bot.y = 500; bot.eliminateCooldown = 0;
+  local.x = 1040; local.y = 500;
+  suspect.x = 1080; suspect.y = 500;
+  for (const p of engine.players) if (![bot, local, suspect].includes(p)) { p.x = 400; p.y = 700; }
+  engine.sabotageCooldown = 0;
+  ai.runImpostorTactics(bot, ai.getMem(bot.id), engine);
+  assert.equal(engine.sabotage?.id, 'lights');
+  assert.ok(local.alive, 'The bot should not immediately attack in front of a witness');
+});
+scenario('Seeing a victim alone does not reveal an unseen killer', () => {
+  const { ai, engine, witness, suspect, victim, mem } = setup();
+  engine.settings.visionMultiplier = 1;
+  witness.x = 900; witness.y = 500;
+  victim.x = 1230; victim.y = 500;
+  suspect.x = 1320; suspect.y = 500; suspect.role = 'IMPOSTOR';
+  ai.recordElimination(suspect, victim, engine);
+  assert.equal(mem.sawElimination.has(suspect.id), false);
+});
 
 scenario('A hidden player in a vent is not observed as walking nearby', () => {
   const { ai, engine, witness, suspect, mem } = setup();

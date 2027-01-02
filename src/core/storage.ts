@@ -6,7 +6,7 @@ const STATS_KEY = 'amongv_stats_v1';
 
 const VALID_TINTS: VisorTint[] = ['sky', 'gold', 'rose', 'mint', 'violet'];
 const VALID_BADGES: BadgeStyle[] = ['solid', 'outline', 'glow'];
-const VALID_HATS: HatId[] = ['auto', 'none', 'antenna', 'crown', 'sprout', 'cap', 'halo', 'beanie'];
+const VALID_HATS: HatId[] = ['auto', 'none', 'antenna', 'crown', 'sprout', 'cap', 'halo', 'beanie', 'star', 'orbit', 'captain'];
 const VALID_CARDS: CardStyle[] = ['ivory', 'stripes', 'stars', 'grid', 'hazard', 'circuit'];
 const VALID_TASK_BAR: TaskBarMode[] = ['always', 'meetings', 'never'];
 const VALID_TAG_DIST: TagDistanceMode[] = ['short', 'medium', 'long'];
@@ -45,6 +45,7 @@ export function sanitizeGameSettings(raw: Partial<GameSettings> | undefined): Ga
         : DEFAULT_SETTINGS.tagDistance,
     emergencyMeetings: clampNum(s.emergencyMeetings, 0, 3, DEFAULT_SETTINGS.emergencyMeetings, true),
     botBackfill: typeof s.botBackfill === 'boolean' ? s.botBackfill : DEFAULT_SETTINGS.botBackfill,
+    enableCameras: typeof s.enableCameras === 'boolean' ? s.enableCameras : DEFAULT_SETTINGS.enableCameras,
     enableMedic: typeof s.enableMedic === 'boolean' ? s.enableMedic : DEFAULT_SETTINGS.enableMedic,
     enableEngineer: typeof s.enableEngineer === 'boolean' ? s.enableEngineer : DEFAULT_SETTINGS.enableEngineer,
     enableNoisemaker: typeof s.enableNoisemaker === 'boolean' ? s.enableNoisemaker : DEFAULT_SETTINGS.enableNoisemaker,

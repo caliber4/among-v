@@ -45,8 +45,14 @@ export class TaskModal {
     this.stampEl = this.el.querySelector('[data-stamp]')!;
 
     this.el.querySelector('[data-close]')?.addEventListener('click', () => this.close());
+    let backdropPressed = false;
+    this.el.addEventListener('pointerdown', (e) => {
+      backdropPressed = e.target === this.el;
+    });
+    this.el.addEventListener('pointercancel', () => { backdropPressed = false; });
     this.el.addEventListener('click', (e) => {
-      if (e.target === this.el) this.close();
+      if (backdropPressed && e.target === this.el) this.close();
+      backdropPressed = false;
     });
   }
 

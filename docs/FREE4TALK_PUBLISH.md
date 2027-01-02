@@ -8,7 +8,7 @@ Among V complies with the official Free4Talk External App Store policies (`ReadM
 - [x] **Owner Departure Handling**: Deterministic host election falls back to the lowest participant ID when the `OWNER` leaves.
 - [x] **Sender Validation**: Always identifies guests via `event.data.from`, validates `event.source === window.parent && event.origin === 'https://www.free4talk.com'`.
 - [x] **Minimized Audio Mute**: Immediately mutes all Web Audio output whenever `DISPLAY_MODE === 'MINIMIZED'`.
-- [x] **Non-Commercial**: Zero ads, payments, virtual goods, or cross-room tracking.
+- [x] **Non-Commercial**: No ads, payments, accounts, or external tracking. Room wins unlock free cosmetic hats; progress is stored only in the player's local browser storage.
 - [x] **Exact App Files**: `dist/index.html` and `dist/icon.png` (exact `48 x 48` pixels), relative Vite base (`base: './'`) for GitHub Pages subpath hosting.
 
 ## Local Developer Mode Testing

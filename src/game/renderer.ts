@@ -1,4 +1,4 @@
-import { drawCritter } from './critters';
+import { drawCritter, drawHalfCritter } from './critters';
 import {
   paintDeck, paintPassage, paintRoomNames, paintWayfinding, paintViewport,
   paintGlyph, paintInstrument, paintEngineBells, paintSpecimen,
@@ -75,6 +75,7 @@ interface WallSpan {
 
 export class GameRenderer {
   private readonly strides = new WeakMap<Player, { last: number; phase: number; weight: number }>();
+  private readonly ghostSpawnAt = new WeakMap<Player, number>();
   private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -272,8 +273,8 @@ export class GameRenderer {
     // Subtle pooled footprints
     this.drawFootprints(ctx, engine, isVisible);
 
-    // Consoles (Security / Admin)
-    this.drawConsoles(ctx, avail, t);
+    // Consoles (Security optional / Admin)
+    this.drawConsoles(ctx, avail, t, Boolean(engine.settings.enableCameras));
 
     // Sabotage fix beacons (supports dual CORE locks A & B)
     if (engine.sabotage && local?.alive) {
@@ -292,7 +293,9 @@ export class GameRenderer {
     this.drawTaskStations(ctx, engine, local, avail, t, trackedTaskId);
     this.drawEmergencyTableDetail(ctx, engine, t);
 
-    this.drawCameras(ctx, t, engine.camWatchingCount > 0);
+    if (engine.settings.enableCameras) {
+      this.drawCameras(ctx, t, engine.camWatchingCount > 0);
+    }
 
     // Y-sorted renderables
     const drawList: Array<{ y: number; draw: () => void }> = [];
@@ -348,7 +351,6 @@ export class GameRenderer {
             !vp.p.isLocal &&
             !vp.disguiseTarget &&
             !vp.p.disguiseLook;
-          const suit = SUIT_PALETTES[visualPlayer.suitIndex] ?? SUIT_PALETTES[0];
           this.floatingLabels.push({
             key: vp.p.id,
             f4tId: visualPlayer.f4tId,
@@ -356,10 +358,11 @@ export class GameRenderer {
             screenY: sy,
             isAllyImp,
             ghost: !vp.p.alive,
-            suitLabel: showColorblindLabels ? suit.name : undefined,
+            dc: !vp.p.connected,
           });
-          continue;
         }
+        // Never fall back to drawing suit color text on canvas for a Free4Talk participant
+        continue;
       }
       this.drawCharacterNameplate(ctx, vp.p, local, showColorblindLabels, vp.disguiseTarget);
     }
@@ -1193,9 +1196,10 @@ export class GameRenderer {
     }
   }
 
-  private drawConsoles(ctx: CanvasRenderingContext2D, avail: ActionAvailability, t: number): void {
+  private drawConsoles(ctx: CanvasRenderingContext2D, avail: ActionAvailability, t: number, showCameras = false): void {
     const pulse = 0.5 + 0.5 * Math.sin(t * 4);
     for (const c of CONSOLES) {
+      if (c.kind === 'security' && !showCameras) continue;
       const isNear = avail.useTarget?.kind === 'console' && avail.useTarget.consoleDef.id === c.id;
       const col = c.kind === 'security' ? '#38bdf8' : '#a78bfa';
       ctx.save();
@@ -2076,6 +2080,10 @@ export class GameRenderer {
     nowMs = t * 1000
   ): void {
     const pulse = 0.5 + 0.5 * Math.sin(t * 7);
+    const ageSec = Math.max(0, (nowMs - body.spawnTime) / 1000);
+    const dropT = Math.min(1, ageSec / 0.24);
+    const bounce = dropT < 1 ? Math.sin(dropT * Math.PI) : 0;
+    const facing = body.id.charCodeAt(body.id.length - 1) % 2 === 0 ? 1 : -1;
     ctx.save();
     ctx.translate(body.x, body.y);
 
@@ -2102,22 +2110,53 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    ctx.fillStyle = 'rgba(8, 12, 18, 0.45)';
+    // Brief splatter ring pop on fresh elimination
+    if (ageSec < 0.35) {
+      const p = ageSec / 0.35;
+      ctx.strokeStyle = `rgba(220, 38, 38, ${(1 - p) * 0.75})`;
+      ctx.lineWidth = 4 * (1 - p * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(0, 14, 18 + p * 34, 9 + p * 16, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Grounded contact shadow + stylized crimson splatter pool for instant crime-scene readability
+    ctx.fillStyle = 'rgba(8, 12, 18, 0.44)';
     ctx.beginPath();
-    ctx.ellipse(0, 10, 26, 12, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 16, 25, 10.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
+    const poolScale = 0.72 + Math.min(0.28, ageSec * 1.4);
     ctx.save();
-    ctx.translate(0, 7);
-    ctx.rotate(-0.22);
-    ctx.scale(1.08, 0.72);
-    drawCritter(ctx, body.suitIndex, 1, 0, false, 'sky', 'none', 0, true);
+    ctx.translate(0, 14);
+    ctx.scale(poolScale, poolScale);
+    ctx.fillStyle = 'rgba(127, 29, 29, 0.86)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 22, 8.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(-14 * facing, 3.5, 9, 4.2, -0.2 * facing, 0, Math.PI * 2);
+    ctx.ellipse(15 * facing, 2.5, 8, 3.8, 0.15 * facing, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(185, 28, 28, 0.65)';
+    ctx.beginPath();
+    ctx.ellipse(-3 * facing, -1, 13, 4.2, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
 
-    ctx.fillStyle = body.scanned ? '#38bdf8' : `rgba(245, 158, 11, ${(0.6 + pulse * 0.4).toFixed(2)})`;
+    // Iconic severed lower-half critter with protruding vertical white bone
+    ctx.save();
+    ctx.translate(0, -1 - bounce * 4);
+    ctx.scale(1.06 + bounce * 0.14, 1.04 - bounce * 0.14);
+    drawHalfCritter(ctx, body.suitIndex, facing);
+    ctx.restore();
+
+    // Subtle status beacon floating cleanly above the bone knuckles
+    ctx.fillStyle = body.scanned ? '#38bdf8' : `rgba(245, 158, 11, ${(0.62 + pulse * 0.38).toFixed(2)})`;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.arc(0, -24, 6, 0, Math.PI * 2);
+    ctx.arc(0, -32, 5.2, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -2139,8 +2178,22 @@ export class GameRenderer {
     ctx.save();
     ctx.translate(p.x + p.lungeDirX * lungeOffset, p.y + p.lungeDirY * lungeOffset);
     if (ghost) {
-      ctx.globalAlpha = 0.5 + 0.08 * Math.sin(t * 4 + p.breathPhase);
-      ctx.translate(0, Math.sin(t * 3.5 + p.breathPhase) * 5 - 4);
+      let gSpawn = this.ghostSpawnAt.get(p);
+      if (gSpawn === undefined) {
+        gSpawn = t;
+        this.ghostSpawnAt.set(p, gSpawn);
+      }
+      const gAge = Math.max(0, t - gSpawn);
+      const pop = !this.reducedMotion.matches && gAge < 0.42 ? 1 - gAge / 0.42 : 0;
+      const easeOut = 1 - pop * pop;
+      ctx.globalAlpha = (0.5 + 0.08 * Math.sin(t * 4 + p.breathPhase)) * (0.25 + 0.75 * easeOut);
+      ctx.translate(0, Math.sin(t * 3.5 + p.breathPhase) * 5 - 4 + pop * 18);
+      if (pop > 0) {
+        const sc = 0.72 + 0.28 * easeOut;
+        ctx.scale(sc, sc);
+      }
+    } else {
+      this.ghostSpawnAt.delete(p);
     }
     if (p.inVentId && p.id === local?.id) ctx.globalAlpha = 0.5;
 
@@ -2259,7 +2312,8 @@ export class GameRenderer {
     ctx.font = '900 13.5px ui-rounded, system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const label = showColorblindLabels ? `${visualPlayer.name} [${suit.name}]` : visualPlayer.name;
+    const baseLabel = showColorblindLabels ? `${visualPlayer.name} [${suit.name}]` : visualPlayer.name;
+    const label = !p.connected ? `${baseLabel} [DC]` : baseLabel;
     const textColor = isAllyImp ? '#ff4d4d' : '#ffffff';
     const nameY = visualPlayer.hat === 'none' ? -51 : -56;
 

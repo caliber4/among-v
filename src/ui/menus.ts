@@ -19,6 +19,8 @@ import {
   VisorTint,
 } from '../types';
 import { profileIframeHtml } from '../net/free4talk';
+import { isHatUnlocked, ROOM_REWARDS, RoomRewards } from '../core/rewards';
+import { suitHalfSvg } from '../game/critters';
 import { iconSvg, suitPortraitSvg } from './icons';
 
 function esc(str: string): string {
@@ -81,6 +83,13 @@ export class MenusOverlay {
   private flushTimer: number | null = null;
   private disarmTimers: number[] = [];
   private onWindowPointerUpBound: () => void;
+  private rewards: RoomRewards = { wins: 0, matchIds: [] };
+  private rewardsSaved = true;
+
+  setRoomRewards(rewards: RoomRewards, saved: boolean): void {
+    this.rewards = rewards;
+    this.rewardsSaved = saved;
+  }
 
   constructor(parent: HTMLElement, cb: MenuCallbacks) {
     this.cb = cb;
@@ -171,62 +180,47 @@ export class MenusOverlay {
     parent.appendChild(this.cutInEl);
   }
 
-  renderMainMenu(prefs: SavedPrefs, onlineStatus: string | null, stats?: CareerStats): void {
+  renderMainMenu(prefs: SavedPrefs, onlineStatus: string | null, _stats?: CareerStats): void {
     this.lastOnlineStatus = onlineStatus;
     const liveStatusEl = this.onlineEl.querySelector('[data-online-status]');
     if (liveStatusEl && !this.onlineEl.classList.contains('hidden')) {
       liveStatusEl.textContent = onlineStatus ?? '';
       liveStatusEl.classList.toggle('hidden', !onlineStatus);
     }
-    const suit = SUIT_PALETTES[prefs.suitIndex] ?? SUIT_PALETTES[0];
-    const wins = (stats?.crewWins ?? 0) + (stats?.impWins ?? 0);
     const inIframe = typeof window !== 'undefined' && window.parent !== window;
     this.menuEl.innerHTML = `
       <div class="menu-hero">
         <div class="hero-logo">
-          <div class="hero-badge">${suitPortraitSvg(prefs.suitIndex, 64, prefs.visorTint, prefs.hat)}</div>
-          <div>
+          <div class="hero-badge">${suitPortraitSvg(prefs.suitIndex, 58, prefs.visorTint, prefs.hat)}</div>
+          <div class="hero-brand">
             <h1 class="hero-title">AMONG V</h1>
             <div class="hero-sub">AEGIS STATION</div>
           </div>
         </div>
-        <p class="hero-tagline">Complete station tasks. Find the impostor.</p>
-
-        ${
-          stats && stats.matches > 0
-            ? `<div class="hero-stats-strip">
-                <span><b>${stats.matches}</b> PLAYED</span>
-                <span><b>${wins}</b> WINS</span>
-                <span><b>${stats.tasksDone}</b> TASKS</span>
-                <span><b>${stats.bestStreak}</b> STREAK</span>
-              </div>`
-            : ''
-        }
 
         <div class="hero-actions">
-          <button type="button" class="btn-chunky btn-play" data-quick>
+          <button type="button" class="btn-chunky btn-play hero-play-btn" data-quick>
             ${iconSvg('play', 24)}<span>PLAY</span>
           </button>
-          <div class="hero-sub-row">
+          <div class="hero-sub-row ${inIframe ? 'is-single' : ''}">
             <button type="button" class="btn-chunky btn-steel" data-lobby>
-              ${iconSvg('users', 20)}<span>LOBBY</span>
+              ${iconSvg('users', 19)}<span>LOBBY</span>
             </button>
             ${
               inIframe
                 ? ''
                 : `<button type="button" class="btn-chunky btn-cobalt" data-open-online>
-                    ${iconSvg('bolt', 20)}<span>ONLINE</span>
+                    ${iconSvg('bolt', 19)}<span>ONLINE</span>
                   </button>`
             }
           </div>
-          <div class="hero-foot">
-            <button type="button" class="btn-chip" data-open-howto>
-              ${iconSvg('help', 15)}<span>HOW TO PLAY</span>
+          <div class="hero-quiet-row">
+            <button type="button" class="hero-quiet-link" data-open-howto>
+              ${iconSvg('help', 15)}<span>How to play</span>
             </button>
-            <button type="button" class="btn-chip" data-open-settings>
-              ${iconSvg('settings', 16)}<span>SETTINGS</span>
+            <button type="button" class="hero-quiet-link" data-open-settings>
+              ${iconSvg('settings', 15)}<span>Settings</span>
             </button>
-            <span class="pilot-tag" style="--pt:${suit.body}"><i></i>${esc(prefs.playerName)}</span>
           </div>
           ${onlineStatus ? `<div class="online-note" data-menu-online-status role="status">${esc(onlineStatus)}</div>` : ''}
         </div>
@@ -280,7 +274,7 @@ export class MenusOverlay {
       <div class="howto-strip">
         <div class="howto-tool">
           <span class="ht-ico is-cam">${iconSvg('play', 14)}</span>
-          <div><b>CAMERAS</b><small>Watch 4 station halls live.</small></div>
+          <div><b>CAMERAS (OPTIONAL)</b><small>Off by default. Enable in Rules.</small></div>
         </div>
         <div class="howto-tool">
           <span class="ht-ico is-sens">${iconSvg('users', 14)}</span>
@@ -441,7 +435,7 @@ export class MenusOverlay {
                       (p) => `
                     <button type="button" class="watch-chip ${followedId === p.id ? 'is-active' : ''}" data-follow-id="${esc(p.id)}">
                       ${suitPortraitSvg(p.suitIndex, 20, p.visorTint, p.hat)}
-                      <span>${esc(p.name)}</span>
+                      ${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '88px', height: '16px', fontSize: '12px', color: '#f8fafc' }) : `<span>${esc(p.name)}</span>`}
                     </button>`
                     )
                     .join('')}
@@ -461,6 +455,7 @@ export class MenusOverlay {
                     ${suitPortraitSvg(p.suitIndex, 24, p.visorTint, p.hat)}
                     ${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '110px', height: '16px', color: '#f8fafc', fontSize: '12px' }) : `<b>${esc(p.name)}</b>`}
                     ${p.isLocal ? `<em class="you-mini">YOU</em>` : ''}
+                    ${!p.connected ? `<em class="dc-mini">DC</em>` : ''}
                     ${p.isBot ? `<em class="bot-mini">BOT</em>` : ''}
                   </div>
                   <div class="viewer-right">
@@ -468,7 +463,7 @@ export class MenusOverlay {
                     <span class="viewer-tag">${isLobby ? 'OUT' : 'WATCHING'}</span>
                     ${
                       isLobby && isHost
-                        ? `<button type="button" class="seat-btn is-in" data-viewer-in="${esc(p.id)}" aria-label="Kick ${esc(p.name)} in">${iconSvg('kickIn', 13)}<span>IN</span></button>`
+                        ? `<button type="button" class="seat-btn is-in" data-viewer-in="${esc(p.id)}" aria-label="${p.f4tId ? 'Kick player in' : `Kick ${esc(p.name)} in`}">${iconSvg('kickIn', 13)}<span>IN</span></button>`
                         : ''
                     }
                   </div>
@@ -670,6 +665,7 @@ export class MenusOverlay {
               <span class="seat-name">${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '92px', height: '16px', color: '#f8fafc', fontSize: '12px' }) : esc(p.name)}</span>
               ${p.isLocal ? `<em class="you-mini">YOU</em>` : ''}
               ${isPlayerHost ? `<em class="host-mini">HOST</em>` : ''}
+              ${!p.connected ? `<em class="dc-mini">DC</em>` : ''}
               ${p.isBot ? `<em class="bot-mini">BOT</em>` : ''}
             </div>
             <div class="seat-actions">
@@ -681,12 +677,12 @@ export class MenusOverlay {
                     : `
                       ${
                         canStartSwap
-                          ? `<button type="button" class="seat-icon-btn" data-swap-start="${esc(p.id)}" title="Switch seat" aria-label="Switch seat for ${esc(p.name)}">${iconSvg('swap', 14)}</button>`
+                          ? `<button type="button" class="seat-icon-btn" data-swap-start="${esc(p.id)}" title="Switch seat" aria-label="${p.f4tId ? 'Switch seat' : `Switch seat for ${esc(p.name)}`}">${iconSvg('swap', 14)}</button>`
                           : ''
                       }
                       ${
                         canKickOut
-                          ? `<button type="button" class="seat-icon-btn is-out" data-kick-out="${esc(p.id)}" title="Kick out" aria-label="Kick ${esc(p.name)} out">${iconSvg('kickOut', 14)}</button>`
+                          ? `<button type="button" class="seat-icon-btn is-out" data-kick-out="${esc(p.id)}" title="Kick out" aria-label="${p.f4tId ? 'Kick player out' : `Kick ${esc(p.name)} out`}">${iconSvg('kickOut', 14)}</button>`
                           : ''
                       }
                     `
@@ -731,7 +727,7 @@ export class MenusOverlay {
             <div class="seat-actions">
               ${
                 isHost
-                  ? `<button type="button" class="seat-btn is-in" data-kick-in="${esc(p.id)}" ${inCount >= s.playerCount ? 'disabled title="No open seats"' : `aria-label="Kick ${esc(p.name)} in"`}>${iconSvg('kickIn', 13)}<span>IN</span></button>`
+                  ? `<button type="button" class="seat-btn is-in" data-kick-in="${esc(p.id)}" ${inCount >= s.playerCount ? 'disabled title="No open seats"' : `aria-label="${p.f4tId ? 'Kick player in' : `Kick ${esc(p.name)} in`}"`}>${iconSvg('kickIn', 13)}<span>IN</span></button>`
                   : `<span class="viewer-tag">WATCH</span>`
               }
             </div>
@@ -748,7 +744,7 @@ export class MenusOverlay {
       ${
         swapPlayer
           ? `<div class="swap-hint-bar">
-              <span>Move <b>${esc(swapPlayer.name)}</b> to another seat</span>
+              <span>Move ${swapPlayer.f4tId ? profileIframeHtml('name', swapPlayer.f4tId, { width: '92px', height: '16px', fontSize: '12px', color: '#fde047' }) : `<b>${esc(swapPlayer.name)}</b>`} to another seat</span>
               <button type="button" class="seat-btn is-cancel" data-swap-cancel>CANCEL</button>
             </div>`
           : ''
@@ -840,11 +836,14 @@ export class MenusOverlay {
         <div class="cosmetic-group">
           <div class="field-lbl">HAT</div>
           <div class="mini-tabs wrap-tabs">
-            ${HAT_OPTIONS.map(
-              (h) =>
-                `<button type="button" class="mini-tab ${prefs.hat === h.id ? 'is-active' : ''}" data-hat="${h.id}">${h.label}</button>`
-            ).join('')}
+            ${HAT_OPTIONS.map((h) => {
+              const reward = ROOM_REWARDS.find((item) => item.hat === h.id);
+              const locked = !isHatUnlocked(h.id, this.rewards);
+              const needed = reward?.wins ?? 0;
+              return `<button type="button" class="mini-tab ${prefs.hat === h.id ? 'is-active' : ''} ${locked ? 'reward-locked' : ''}" data-hat="${h.id}" ${locked ? `disabled title="Unlock at ${needed} room ${needed === 1 ? 'win' : 'wins'}"` : ''}>${h.label}${locked ? ` <span>${needed} ${needed === 1 ? 'WIN' : 'WINS'}</span>` : ''}</button>`;
+            }).join('')}
           </div>
+          <p class="reward-progress">${this.rewards.wins} ROOM ${this.rewards.wins === 1 ? 'WIN' : 'WINS'} · ${this.rewardsSaved ? 'SAVED ON THIS DEVICE' : 'NOT SAVED · STORAGE BLOCKED'}<br>Win online matches to unlock hats.</p>
         </div>
 
         <div class="cosmetic-group">
@@ -930,6 +929,7 @@ export class MenusOverlay {
           <label class="toggle-row"><span>Visual Tasks</span><input type="checkbox" data-toggle="visualTasks" ${s.visualTasks ? 'checked' : ''} /></label>
           <label class="toggle-row"><span>Confirm Ejects</span><input type="checkbox" data-toggle="confirmEjects" ${s.confirmEjects ? 'checked' : ''} /></label>
           <label class="toggle-row"><span>Anonymous Votes</span><input type="checkbox" data-toggle="anonymousVotes" ${s.anonymousVotes ? 'checked' : ''} /></label>
+          <label class="toggle-row"><span>Security Cameras <small class="role-hint">Optional feeds</small></span><input type="checkbox" data-toggle="enableCameras" ${s.enableCameras ? 'checked' : ''} /></label>
         </div>
       </div>
 
@@ -951,7 +951,7 @@ export class MenusOverlay {
           <button type="button" class="btn-icon-sq dock-icon-sm" data-back aria-label="Back to menu">${iconSvg('back', 16)}</button>
           <div class="dock-heading">
             <div class="dock-title-row">
-              <span class="dock-title">${isF4T ? 'FREE4TALK' : roomCode ? `ROOM ${esc(roomCode)}` : 'LOBBY'}</span>
+              <span class="dock-title">${isF4T ? 'FREE4TALK' : roomCode ? `ROOM <input class="room-code-text" aria-label="Room code" readonly value="${esc(roomCode)}" size="${roomCode.length}">` : 'LOBBY'}</span>
               ${!isF4T && roomCode ? `<button type="button" class="copy-code-btn" data-copy-code="${esc(roomCode)}">COPY</button>` : ''}
             </div>
             <span class="dock-count">${inCount}/${s.playerCount} IN${outCount > 0 ? ` · ${outCount} OUT` : ''}${isNetworked ? ` <b class="online-role-pill">${isHost ? 'HOST' : 'GUEST'}</b>${!isF4T && pingMs !== null ? ` <b class="online-ping-pill">${pingMs}ms</b>` : ''}` : ''}</span>
@@ -1142,6 +1142,7 @@ export class MenusOverlay {
             enableEngineer: false,
             enableNoisemaker: false,
             enableShapeshifter: false,
+            enableCameras: false,
             emergencyMeetings: 2,
             botBackfill: true,
           });
@@ -1165,6 +1166,7 @@ export class MenusOverlay {
             enableEngineer: false,
             enableNoisemaker: false,
             enableShapeshifter: false,
+            enableCameras: false,
             emergencyMeetings: 1,
             botBackfill: true,
           });
@@ -1188,6 +1190,7 @@ export class MenusOverlay {
             enableEngineer: true,
             enableNoisemaker: true,
             enableShapeshifter: true,
+            enableCameras: false,
             emergencyMeetings: 1,
             botBackfill: true,
           });
@@ -1278,14 +1281,14 @@ export class MenusOverlay {
           : 'Morph into crewmates, sabotage systems, and avoid getting voted out.'
         : allies.length > 0
           ? `Ally: ${allyNamesHtml} - Eliminate crew and sabotage.`
-          : 'Fake tasks, sabotage systems, and outnumber the crew.'
+          : 'Pretend to work. Tag crew and sabotage to outnumber them.'
       : subRole === 'MEDIC'
         ? 'Finish tasks and SCAN one downed body to check when it happened.'
         : subRole === 'ENGINEER'
           ? 'Finish tasks and use timed VENTS to check rooms.'
           : subRole === 'NOISEMAKER'
             ? 'Finish tasks. Your location pings the crew if you are downed.'
-            : 'Finish your tasks or vote out the Impostor.';
+            : 'Finish all tasks together or vote out every Impostor.';
 
     this.bannerEl.innerHTML = `
       <div class="reveal-card ${isImp ? 'is-imp' : 'is-crew'}">
@@ -1298,15 +1301,33 @@ export class MenusOverlay {
     this.bannerEl.classList.remove('hidden');
   }
 
-  showMeetingBanner(reason: 'emergency' | 'body', suitIndex: number, name: string, visorTint: VisorTint = 'sky', hat: HatId = 'auto'): void {
+  showMeetingBanner(
+    reason: 'emergency' | 'body',
+    suitIndex: number,
+    name: string,
+    visorTint: VisorTint = 'sky',
+    hat: HatId = 'auto',
+    f4tId?: string
+  ): void {
     this.hideKillCutIn();
+    const nameHtml = f4tId
+      ? profileIframeHtml('name', f4tId, {
+          width: '160px',
+          height: '24px',
+          fontSize: '18px',
+          fontWeight: '900',
+          color: '#ffffff',
+          textAlign: 'center',
+          lineHeight: '24px',
+        })
+      : esc(name);
     this.bannerEl.innerHTML = `
       <div class="slam-banner ${reason === 'body' ? 'is-body' : 'is-call'}">
         <div class="spotlight-sweep"></div>
         <div class="slam-kicker">${reason === 'body' ? 'REPORT RECEIVED' : 'ALERT SOUNDED'}</div>
         <div class="slam-title">${reason === 'body' ? 'BODY REPORTED' : 'EMERGENCY MEETING'}</div>
         <div class="slam-avatar">${suitPortraitSvg(suitIndex, 80, visorTint, hat)}</div>
-        <div class="slam-name">${esc(name)}</div>
+        <div class="slam-name">${nameHtml}</div>
       </div>
     `;
     this.bannerEl.classList.remove('hidden');
@@ -1314,19 +1335,45 @@ export class MenusOverlay {
 
   showEjectionCaption(ej: EjectionState): void {
     this.clearEjectTimer();
+    const hasF4T = ej.reason === 'voted' && Boolean(ej.ejectedF4tId);
     let fullLine = 'No one was ejected.';
+    let suffix = '';
     if (ej.reason === 'tie') fullLine = 'Tie vote. No one was ejected.';
-    if (ej.reason === 'voted' && ej.ejectedName) {
+    if (ej.reason === 'voted' && (ej.ejectedName || ej.ejectedF4tId)) {
       if (ej.confirmed) {
-        const base = `${ej.ejectedName} was ${ej.wasImpostor ? 'an Impostor.' : 'not an Impostor.'}`;
+        const verb = ` was ${ej.wasImpostor ? 'an Impostor.' : 'not an Impostor.'}`;
         const rem =
           ej.impostorsRemaining !== undefined
             ? ` ${ej.impostorsRemaining} Impostor${ej.impostorsRemaining === 1 ? '' : 's'} remain${ej.impostorsRemaining === 1 ? 's' : ''}.`
             : '';
-        fullLine = `${base}${rem}`;
+        suffix = `${verb}${rem}`;
+        fullLine = `${ej.ejectedName ?? ''}${suffix}`;
       } else {
-        fullLine = `${ej.ejectedName} was ejected.`;
+        suffix = ' was ejected.';
+        fullLine = `${ej.ejectedName ?? ''}${suffix}`;
       }
+    }
+
+    if (hasF4T && ej.ejectedF4tId) {
+      const iframe = profileIframeHtml('name', ej.ejectedF4tId, {
+        width: '130px',
+        height: '26px',
+        fontSize: '20px',
+        fontWeight: '900',
+        color: '#fde047',
+        textAlign: 'center',
+        lineHeight: '26px',
+      });
+      this.ejectEl.innerHTML = `<div class="eject-caption">${iframe}<span data-cap></span></div>`;
+      this.ejectEl.classList.remove('hidden');
+      const cap = this.ejectEl.querySelector('[data-cap]')!;
+      let idx = 0;
+      this.ejectTextTimer = window.setInterval(() => {
+        idx++;
+        cap.textContent = suffix.slice(0, idx);
+        if (idx >= suffix.length) this.clearEjectTimer();
+      }, 42);
+      return;
     }
 
     this.ejectEl.innerHTML = `<div class="eject-caption" data-cap></div>`;
@@ -1358,70 +1405,103 @@ export class MenusOverlay {
     localRole: Role,
     isHost = true,
     autoResetSec = 20,
-    isSpectator = false
+    isSpectator = false,
+    reward?: { wins: number; newHats: HatId[]; saved: boolean; counted: boolean }
   ): void {
     this.hideKillCutIn();
     this.clearResultsTimer();
     const matchPlayers = players.filter((p) => p.inMatch !== false);
     const won = !isSpectator && res.winner === localRole;
     const imps = matchPlayers.filter((p) => res.impostorIds.includes(p.id));
+    const crew = matchPlayers
+      .filter((p) => !res.impostorIds.includes(p.id))
+      .sort((a, b) => Number(b.alive) - Number(a.alive));
     const reasonText: Record<MatchResult['reason'], string> = {
-      CREW_TASKS: 'All station tasks completed.',
-      CREW_VOTE: 'All Impostors discovered.',
-      IMPOSTOR_OUTNUMBER: 'Impostors took control of Aegis Station.',
-      IMPOSTOR_REACTOR: 'Station core went critical.',
+      CREW_TASKS: 'All station tasks completed',
+      CREW_VOTE: 'All impostors voted out',
+      IMPOSTOR_OUTNUMBER: 'Impostors outnumbered the crew',
+      IMPOSTOR_REACTOR: 'Station core went critical',
     };
+    const mins = Math.floor(res.durationSec / 60);
+    const secs = res.durationSec % 60;
+    const timeLabel = mins > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : `${secs}s`;
+    const winnerLabel = res.winner === 'CREW' ? 'CREW VICTORY' : 'IMPOSTOR VICTORY';
+    const outcomeClass = isSpectator ? 'is-neutral' : won ? 'is-win' : 'is-loss';
+
+    const renderName = (p: Player, color = '#f8fafc', width = '96px', fontSize = '12px', align: 'left' | 'center' = 'left') =>
+      p.f4tId
+        ? profileIframeHtml('name', p.f4tId, { width, height: '16px', color, fontSize, fontWeight: '800', textAlign: align, lineHeight: '16px' })
+        : esc(p.name);
 
     this.bannerEl.innerHTML = `
-      <div class="results-card ${isSpectator ? '' : won ? 'is-win' : 'is-loss'}">
-        <div class="reveal-kicker">${res.winner === 'CREW' ? 'CREW VICTORY' : 'IMPOSTOR VICTORY'}</div>
-        <h2 class="reveal-title">${isSpectator ? 'MATCH OVER' : won ? 'YOU WIN' : 'DEFEAT'}</h2>
-        <p class="reveal-sub">${reasonText[res.reason]}</p>
-
-        <div class="results-imps">
-          ${imps
-            .map(
-              (p) =>
-                `<div class="res-chip">${suitPortraitSvg(p.suitIndex, 42, p.visorTint, p.hat)}<span>${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '92px', height: '16px', color: '#f8fafc', fontSize: '12px', textAlign: 'center' }) : esc(p.name)}</span><small>IMPOSTOR</small></div>`
-            )
-            .join('')}
+      <div class="res-modal ${outcomeClass}" role="dialog" aria-label="Match results">
+        <div class="res-head">
+          <div class="res-kicker">${winnerLabel}</div>
+          <h2 class="res-title">${isSpectator ? 'MATCH OVER' : won ? 'YOU WIN' : 'DEFEAT'}</h2>
+          <p class="res-reason">${reasonText[res.reason]}</p>
+          <div class="res-pills">
+            <span class="res-pill">TASKS <b>${res.tasksDone}/${res.tasksTotal}</b></span>
+            <span class="res-pill">TIME <b>${timeLabel}</b></span>
+          </div>
+          ${reward ? `<div class="res-reward" role="status">${reward.newHats.length ? `<strong>NEW HAT: ${reward.newHats.map((hat) => esc(ROOM_REWARDS.find((item) => item.hat === hat)?.label ?? hat)).join(', ')}</strong><span>Equip in lobby · Style</span>` : `<strong>${reward.counted ? '+1 ROOM WIN' : `${reward.wins} ROOM ${reward.wins === 1 ? 'WIN' : 'WINS'}`}</strong><span>${(() => { const next = ROOM_REWARDS.find((item) => item.wins > reward.wins); return next ? `${next.wins - reward.wins} more ${next.wins - reward.wins === 1 ? 'win' : 'wins'} for ${next.label}` : 'All reward hats unlocked'; })()}</span>`}${!reward.saved ? '<span>Storage blocked · progress is only for this session</span>' : ''}</div>` : ''}
         </div>
 
-        <div class="results-scoreboard">
-          ${matchPlayers
-            .map((p) => {
-              const isImp = res.impostorIds.includes(p.id);
-              const sub = p.subRole && p.subRole !== 'STANDARD' ? ` / ${esc(p.subRole)}` : '';
-              const status = p.alive ? 'ALIVE' : p.ejected ? 'EJECTED' : 'DOWN';
-              const done = p.tasks.length > 0 ? p.tasks.filter((t) => t.completed).length : (p.netTasksDone ?? 0);
-              const tot = p.tasks.length > 0 ? p.tasks.length : (p.netTasksTotal ?? 0);
-              const taskTxt = isImp ? 'FAKE' : tot > 0 ? `${done}/${tot}` : '-';
-              return `
-                <div class="sb-row ${isImp ? 'is-imp' : ''} ${!p.alive ? 'is-out' : ''}">
-                  <span class="sb-name">${suitPortraitSvg(p.suitIndex, 20, p.visorTint, p.hat)}<b>${p.f4tId ? profileIframeHtml('name', p.f4tId, { width: '88px', height: '15px', color: '#f8fafc', fontSize: '11px' }) : esc(p.name)}</b></span>
-                  <span class="sb-role">${isImp ? 'IMPOSTOR' : 'CREW'}${sub}</span>
-                  <span class="sb-tasks">${taskTxt}</span>
-                  <span class="sb-status">${status}</span>
-                </div>
-              `;
-            })
-            .join('')}
+        <div class="res-body">
+          <div class="res-group">
+            <div class="res-group-label is-imp">${imps.length === 1 ? 'THE IMPOSTOR' : 'THE IMPOSTORS'}</div>
+            <div class="res-imp-grid ${imps.length === 1 ? 'is-solo' : ''}">
+              ${imps
+                .map((p) => {
+                  const sub = p.subRole && p.subRole !== 'STANDARD' ? `<em class="res-sub-tag">${esc(p.subRole)}</em>` : '';
+                  const st = p.alive ? 'SURVIVED' : 'EJECTED';
+                  return `
+                    <div class="res-imp-card ${!p.alive ? 'is-out' : ''}">
+                      <div class="res-imp-avatar">${suitPortraitSvg(p.suitIndex, 46, p.visorTint, p.hat)}</div>
+                      <div class="res-imp-meta">
+                        <div class="res-imp-name">${renderName(p, '#ffffff', '118px', '13px', 'left')}${p.isLocal ? `<em class="you-mini">YOU</em>` : ''}${!p.connected ? `<em class="dc-mini">DC</em>` : ''}</div>
+                        <div class="res-imp-tags">${sub}<span class="res-state ${p.alive ? 'is-alive' : 'is-dead'}">${st}</span></div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+
+          <div class="res-group">
+            <div class="res-group-label">CREWMATES <b>${crew.length}</b></div>
+            <div class="res-crew-grid">
+              ${crew
+                .map((p) => {
+                  const sub = p.subRole && p.subRole !== 'STANDARD' ? esc(p.subRole) : '';
+                  const done = p.tasks.length > 0 ? p.tasks.filter((t) => t.completed).length : (p.netTasksDone ?? 0);
+                  const tot = p.tasks.length > 0 ? p.tasks.length : (p.netTasksTotal ?? 0);
+                  const status = p.alive ? 'ALIVE' : p.ejected ? 'EJECTED' : 'DOWN';
+                  return `
+                    <div class="res-crew-row ${!p.alive ? 'is-out' : ''}">
+                      ${suitPortraitSvg(p.suitIndex, 22, p.visorTint, p.hat)}
+                      <span class="res-crew-name">${renderName(p, p.alive ? '#f8fafc' : '#94a3b8', '92px', '11px')}${p.isLocal ? `<em class="you-mini">YOU</em>` : ''}${!p.connected ? `<em class="dc-mini">DC</em>` : ''}</span>
+                      ${sub ? `<em class="res-sub-tag">${sub}</em>` : ''}
+                      <span class="res-crew-tasks">${tot > 0 ? `${done}/${tot}` : '-'}</span>
+                      <span class="res-state ${p.alive ? 'is-alive' : 'is-dead'}">${status}</span>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
         </div>
 
-        <div class="results-stats">
-          <span>TASKS ${res.tasksDone}/${res.tasksTotal}</span>
-          <span>TIME ${res.durationSec}s</span>
-        </div>
-
-        <div class="results-countdown" data-res-cd>Returning to lobby in ${autoResetSec}s...</div>
-
-        <div class="results-actions">
+        <div class="res-foot">
           ${
             isHost
-              ? `<button type="button" class="btn-chunky btn-play" data-replay>${iconSvg('refresh', 18)}<span>PLAY AGAIN</span></button>
-                 <button type="button" class="btn-chunky btn-steel" data-tolobby>LOBBY</button>`
+              ? `<div class="res-actions">
+                   <button type="button" class="btn-chunky btn-play" data-replay>${iconSvg('refresh', 18)}<span>PLAY AGAIN</span></button>
+                   <button type="button" class="btn-chunky btn-steel" data-tolobby>LOBBY</button>
+                 </div>`
               : `<div class="waiting-host">Waiting for host...</div>`
           }
+          <div class="res-cd" data-res-cd>Next lobby in ${autoResetSec}s</div>
         </div>
       </div>
     `;
@@ -1433,7 +1513,7 @@ export class MenusOverlay {
     const cdEl = this.bannerEl.querySelector('[data-res-cd]');
     this.resultsTimer = window.setInterval(() => {
       remain = Math.max(0, remain - 1);
-      if (cdEl) cdEl.textContent = remain > 0 ? `Returning to lobby in ${remain}s...` : 'Returning to lobby...';
+      if (cdEl) cdEl.textContent = remain > 0 ? `Next lobby in ${remain}s` : 'Returning to lobby...';
       if (remain <= 0) this.clearResultsTimer();
     }, 1000);
   }
@@ -1606,32 +1686,48 @@ export class MenusOverlay {
 
   showKillCutIn(
     victim: Player,
-    killer?: { name: string; f4tId?: string; suitIndex: number; visorTint?: VisorTint; hat?: HatId }
+    killer?: { name?: string; f4tId?: string; suitIndex: number; visorTint?: VisorTint; hat?: HatId }
   ): void {
     this.hideKillCutIn();
-    const kSuit = killer ? suitPortraitSvg(killer.suitIndex, 64, killer.visorTint, killer.hat) : '';
-    const vSuit = suitPortraitSvg(victim.suitIndex, 60, victim.visorTint, victim.hat);
-    const kLabel = killer
-      ? killer.f4tId
-        ? profileIframeHtml('name', killer.f4tId, { width: '110px', height: '18px', color: '#fde047', fontSize: '13px', fontWeight: '900', textAlign: 'center' })
-        : `<span>${esc(killer.name)}</span>`
-      : '';
+    const styles = ['slash', 'snap', 'blaster', 'lance'] as const;
+    const style = styles[Math.floor(Math.random() * styles.length)];
+    const kSvg = killer ? suitPortraitSvg(killer.suitIndex, 108, killer.visorTint, killer.hat) : '';
+    const vFullSvg = suitPortraitSvg(victim.suitIndex, 104, victim.visorTint, victim.hat);
+    const vHalfSvg = suitHalfSvg(victim.suitIndex, 108);
+
+    const fxHtml =
+      style === 'slash'
+        ? `<div class="kc-fx kc-fx-blade" aria-hidden="true"></div>`
+        : style === 'blaster'
+          ? `<div class="kc-fx kc-fx-gun" aria-hidden="true"></div><div class="kc-fx kc-fx-bolt" aria-hidden="true"></div>`
+          : style === 'lance'
+            ? `<div class="kc-fx kc-fx-lance" aria-hidden="true"></div>`
+            : `<div class="kc-fx kc-fx-snap-ring" aria-hidden="true"></div>`;
+
     this.cutInEl.innerHTML = `
-      <div class="kill-cutin-panel">
-        <div class="kill-cutin-vs">
-          ${kSuit ? `<div>${kSuit}</div><div class="kill-cutin-slash"></div>` : ''}
-          <div>${vSuit}</div>
+      <div class="kill-cutin-stage is-${style}">
+        <div class="kc-sunburst" aria-hidden="true"></div>
+        <div class="kc-flash" aria-hidden="true"></div>
+        <div class="kc-arena">
+          ${kSvg ? `<div class="kc-killer">${kSvg}</div>` : ''}
+          ${fxHtml}
+          <div class="kc-victim">
+            <div class="kc-v-intact">${vFullSvg}</div>
+            <div class="kc-v-half">${vHalfSvg}</div>
+            <div class="kc-splat" aria-hidden="true"></div>
+          </div>
         </div>
-        <h2 class="kill-cutin-title">ELIMINATED</h2>
-        ${kLabel ? `<div class="kill-cutin-sub">BY ${kLabel} · NOW A GHOST</div>` : `<div class="kill-cutin-sub">NOW A GHOST - FINISH YOUR TASKS</div>`}
+        <div class="kc-banner">
+          <h2 class="kill-cutin-title">ELIMINATED</h2>
+          <div class="kill-cutin-sub">GHOST: WALK THROUGH WALLS · FINISH TASKS<br>GHOST CHAT IS PRIVATE</div>
+        </div>
       </div>
     `;
     this.cutInEl.classList.remove('hidden');
-    // Restart animation cleanly if triggered twice
     void this.cutInEl.offsetWidth;
     this.cutInTimer = window.setTimeout(() => {
       this.hideKillCutIn();
-    }, 1350);
+    }, 1150);
   }
 
   destroy(): void {
